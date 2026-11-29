@@ -26,6 +26,25 @@ async function flushPromises(): Promise<void> {
 }
 
 describe('CloudAutoSyncController', () => {
+  it('runs once, not twice, when the app comes back after missing a sync', async () => {
+    let active = true
+    const { controller, sync } = setup({ active: () => active })
+    controller.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sync).toHaveBeenCalledOnce()
+    active = false
+    await vi.advanceTimersByTimeAsync(120_000)
+    controller.request('local-change')
+    expect(sync).toHaveBeenCalledOnce()
+    active = true
+    controller.request('foreground')
+    await vi.advanceTimersByTimeAsync(0)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(2_001)
+    expect(sync).toHaveBeenCalledTimes(2)
+    controller.stop()
+  })
+
   it('checks for incoming edits every five seconds without running idle vault scans', async () => {
     let incoming = false
     const checkRemoteChanges = vi.fn(async () => incoming)

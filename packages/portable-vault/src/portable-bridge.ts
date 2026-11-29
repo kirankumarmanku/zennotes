@@ -240,6 +240,39 @@ export const cloudBackgroundSyncHost = {
   onVaultChange
 }
 
+/** The same for a vault that syncs with the person's own S3 bucket: ready
+ *  when it is set up here with its key, as app-core's automatic S3 sync
+ *  checks (lib/s3-auto-sync.ts). The host joins a run already going. */
+export const s3BackgroundSyncHost = {
+  async ready(): Promise<boolean> {
+    const found = s3SyncVault()
+    if ('reason' in found) return false
+    const status = await getMobileS3SyncStatus(found.vault)
+    return status.available && status.configured && status.hasSecretKey
+  },
+  async sync(): Promise<void> {
+    await syncMobileS3Vault(requireS3SyncVault())
+  },
+  onVaultChange
+}
+
+/** Background sync for whichever way the open vault syncs: Cloud or S3 (a
+ *  vault never does both). Leaving the app finishes a sync either way. */
+export const openVaultBackgroundSyncHost = {
+  async ready(): Promise<boolean> {
+    if (await cloudBackgroundSyncHost.ready().catch(() => false)) return true
+    return await s3BackgroundSyncHost.ready().catch(() => false)
+  },
+  async sync(): Promise<void> {
+    if (await cloudBackgroundSyncHost.ready().catch(() => false)) {
+      await cloudBackgroundSyncHost.sync()
+      return
+    }
+    await s3BackgroundSyncHost.sync()
+  },
+  onVaultChange
+}
+
 /** The open vault, for its own choice of calendars on this device. */
 async function calendarVault(): Promise<CalendarVaultRef | null> {
   let current: PortableVault | RemoteVault

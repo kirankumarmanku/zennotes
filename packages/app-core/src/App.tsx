@@ -68,6 +68,7 @@ import {
   useAppUpdateState
 } from './lib/app-update-state'
 import { ensureCloudAutoSyncStarted, stopCloudAutoSync } from './lib/cloud-auto-sync'
+import { ensureS3AutoSyncStarted, stopS3AutoSync } from './lib/s3-auto-sync'
 import { ensureRemoteMirrorAutoSyncStarted } from './lib/remote-mirror-sync'
 import { loadKeepRunningInTray, startTraySyncStatusReporter } from './lib/tray-runtime'
 import { listenForTaskReminderOpen, startTaskReminderReporter } from './lib/task-reminders-runtime'
@@ -442,8 +443,14 @@ function App(): JSX.Element {
       })
     } else {
       ensureCloudAutoSyncStarted(vault.root)
+      // A vault that syncs with the person's own bucket syncs on its own too:
+      // on open, after edits and every minute (lib/s3-auto-sync.ts).
+      ensureS3AutoSyncStarted()
     }
-    return stopCloudAutoSync
+    return () => {
+      stopCloudAutoSync()
+      stopS3AutoSync()
+    }
   }, [vault?.root, vault?.mirrorOf?.profileId])
   // Keep running in the tray (#947): the setting for the palette and leader,
   // and this window's sync state for the tray icon.

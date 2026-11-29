@@ -141,6 +141,10 @@ export class CloudAutoSyncController {
     }
 
     if (immediate) {
+      // This run covers whatever waited while the app was away or offline;
+      // left set, it would run a second sync straight after this one.
+      this.pendingImmediate = false
+      this.pendingDebounce = false
       this.schedule(0, 'immediate')
     } else {
       this.schedule(this.debounceMs, 'debounce')

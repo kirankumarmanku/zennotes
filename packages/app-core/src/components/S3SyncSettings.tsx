@@ -5,6 +5,7 @@ import type {
   S3SyncStatus
 } from '@zennotes/bridge-contract/s3-sync'
 import { Button } from './ui/Button'
+import { onS3AutoSyncRun } from '../lib/s3-auto-sync'
 
 /** Whether this host can sync a vault with S3 (the desktop app). */
 export function s3SyncSupported(): boolean {
@@ -94,6 +95,16 @@ export function S3SyncSettings({ localVaultName }: { localVaultName: string }): 
   useEffect(() => {
     void refresh(true)
   }, [refresh])
+
+  // The vault also syncs on its own (lib/s3-auto-sync.ts): show each run's
+  // time, error or new conflicts without reopening Settings.
+  useEffect(
+    () =>
+      onS3AutoSyncRun(() => {
+        void refresh(false).catch(() => undefined)
+      }),
+    [refresh]
+  )
 
   const run = async (label: string, task: () => Promise<Message>): Promise<void> => {
     if (busy) return
@@ -226,6 +237,13 @@ export function S3SyncSettings({ localVaultName }: { localVaultName: string }): 
           Disconnect
         </Button>
       </div>
+
+      {status?.configured && (
+        <div className="text-xs leading-5 text-ink-500">
+          This vault syncs on its own: when the app opens, a few seconds after you change a note, and every minute
+          while it’s open. Sync now runs one right away.
+        </div>
+      )}
 
       <div role="status" aria-live="polite"
         className={`text-xs leading-5 ${message?.tone === 'error' ? 'text-[color:rgb(var(--z-red))]' : 'text-ink-700'}`}>
