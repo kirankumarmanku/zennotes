@@ -3,7 +3,9 @@ import type { VaultTask } from '@shared/tasks'
 import { ArrowUpRightIcon } from './icons'
 import { InlineMarkdown } from '../lib/inline-markdown'
 import { TaskStateBox } from './TaskStateBox'
-import { TaskRecurrenceBadges } from './TaskRecurrenceBadges'
+import { TaskPlanBadge, TaskRecurrenceBadges, shortTaskDay } from './TaskRecurrenceBadges'
+import { deadlineApartFromDay, taskDeadline } from '@shared/task-planning'
+import { FlagIcon } from './icons'
 import { priorityClass, priorityLabel } from '../lib/task-priority'
 import { CloudTaskConflictIndicator } from './CloudTaskConflictIndicator'
 import { getCurrentDragPayload, readDragPayload, setDragPayload } from '../lib/dnd'
@@ -11,10 +13,16 @@ import { getCurrentDragPayload, readDragPayload, setDragPayload } from '../lib/d
 interface Props {
   task: VaultTask
   isOverdue: boolean
+  /** The view's local day, which decides whether the deadline is where the
+   *  task sits or apart from it (a planned day). */
+  todayIso: string
   isCursor: boolean
   onToggle: () => void
   onOpen: () => void
   onFocusRow: () => void
+  /** The pointer moved onto the row (with `hoverMovesCursor`); onFocusRow
+   *  when not given. */
+  onHoverRow?: () => void
   /** Drag-to-reorder within the same group. Omit to disable dragging. */
   onReorder?: (draggedId: string, targetId: string, position: 'before' | 'after') => void
   /** Right-click actions for this row. Omit to leave the browser menu alone. */
@@ -25,32 +33,44 @@ interface Props {
   toggleKeyLabel?: string | null
   /** Whether Vim's single-letter keys are live, so a tooltip may name them. */
   vimMode?: boolean
-}
-
-function formatDue(iso: string | undefined): string {
-  if (!iso) return ''
-  const d = new Date(`${iso}T00:00:00`)
-  if (Number.isNaN(d.getTime())) return iso
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+  /** Part of the list's selection (#1123). */
+  isSelected?: boolean
+  /** Cmd/Ctrl-click (`toggle`) or Shift-click (`range`) on the row. Omit and
+   *  a modified click opens the task like any other. */
+  onSelectClick?: (mode: 'toggle' | 'range') => void
+  /** Whether hovering moves the cursor here. Off while a Visual range is
+   *  open: there the cursor end is the range's end, and the pointer passing
+   *  over a row must not redraw the selection. */
+  hoverMovesCursor?: boolean
 }
 
 export function TasksRow({
   task,
   isOverdue,
+  todayIso,
   isCursor,
   onToggle,
   onOpen,
   onFocusRow,
+  onHoverRow,
   onReorder,
   onContextMenu,
   toggleKeyLabel = 'x',
-  vimMode = false
+  vimMode = false,
+  isSelected = false,
+  onSelectClick,
+  hoverMovesCursor = true
 }: Props): JSX.Element {
   const [dropPos, setDropPos] = useState<'before' | 'after' | null>(null)
   const draggable = !!onReorder
+  // The date a planned day gave way to does not count as this task's own.
+  const deadline = taskDeadline(task)
+  const deadlineApart = deadlineApartFromDay(task, todayIso) != null
   return (
     <div
       data-task-row={task.id}
+      data-task-selected={isSelected ? '' : undefined}
+      aria-selected={isSelected}
       onContextMenu={
         onContextMenu
           ? (e) => {
@@ -101,8 +121,20 @@ export function TasksRow({
             }
           : undefined
       }
-      onMouseEnter={onFocusRow}
-      onClick={() => {
+      onMouseEnter={hoverMovesCursor ? (onHoverRow ?? onFocusRow) : undefined}
+      onMouseDown={
+        onSelectClick
+          ? (e) => {
+              // Shift-click would otherwise select the text between the rows.
+              if (e.shiftKey) e.preventDefault()
+            }
+          : undefined
+      }
+      onClick={(e) => {
+        if (onSelectClick && (e.metaKey || e.ctrlKey || e.shiftKey)) {
+          onSelectClick(e.shiftKey ? 'range' : 'toggle')
+          return
+        }
         onFocusRow()
         onOpen()
       }}
@@ -113,7 +145,13 @@ export function TasksRow({
         // `vim-cursor` uses the theme accent at 15% — same convention as
         // the sidebar/notelist so the highlight reads consistently across
         // light and dark themes.
-        isCursor ? 'vim-cursor' : 'hover:bg-current/5'
+        // A selected row keeps the selection's tint with the cursor's ring
+        // drawn over it, the way the sidebar draws its multi-selection.
+        isSelected
+          ? `${isCursor ? 'vim-cursor-on-selected ' : ''}bg-accent/[0.09]`
+          : isCursor
+            ? 'vim-cursor'
+            : 'hover:bg-current/5'
       ].join(' ')}
     >
       {dropPos === 'before' && (
@@ -153,16 +191,22 @@ export function TasksRow({
           </span>
         )}
         <TaskRecurrenceBadges task={task} />
-        {task.due && (
+        <TaskPlanBadge task={task} />
+        {deadline && (
           <span
+            data-task-due={deadline}
+            title={deadlineApart ? 'Due date' : undefined}
             className={[
-              'rounded px-1.5 py-0.5 font-medium',
+              'inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 font-medium',
               isOverdue
                 ? 'bg-rose-500/15 text-rose-300'
                 : 'bg-current/10 text-current/70'
             ].join(' ')}
           >
-            {formatDue(task.due)}
+            {/* Flagged when the task sits on its planned day, so the two
+                dates on the row cannot be read as one. */}
+            {deadlineApart && <FlagIcon width={11} height={11} aria-label="Due" />}
+            {shortTaskDay(deadline)}
           </span>
         )}
         {isCursor && (

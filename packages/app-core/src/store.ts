@@ -69,6 +69,7 @@ import {
 } from '@shared/excalidraw'
 import { TASKS_TAB_PATH, isTasksTabPath, parseTasksFromBody, toIsoDateLocal } from '@shared/tasks'
 import { completeRecurringTaskAtIndex, type RecurringCompletion } from '@shared/task-recurrence'
+import { PLANNED_DAY_FIELD, plannedDay } from '@shared/task-planning'
 import {
   TYPST_PREAMBLE_FOLDER,
   isTypstPreamblePath,
@@ -308,6 +309,10 @@ import {
 } from './lib/folder-gallery'
 import { normalizeApplicationSchemes } from '@shared/application-links'
 import { normalizeEditorTabSize } from './lib/editor-tab-size'
+import {
+  DEFAULT_SECTION_INDENT_WIDTH,
+  normalizeSectionIndentWidth
+} from './lib/section-indent-width'
 import { recentNoteToggleTarget } from './lib/recent-note-toggle'
 import { whatsNewAtLaunch, whatsNewOnDemand, type WhatsNewView } from './lib/whats-new'
 
@@ -680,6 +685,8 @@ interface Prefs {
   colorHeadings: boolean
   /** Indent every heading and what is under it by its level, like the outline. */
   indentSections: boolean
+  /** Spaces each Indent sections level moves in (lib/section-indent-width.ts). */
+  sectionIndentWidth: number
   /** A color and font per heading level from Settings → Typography → Headings,
    *  keyed `h1.color` … `h6.font` (lib/heading-styles.ts). */
   headingStyles: Record<string, string>
@@ -1389,6 +1396,7 @@ export const DEFAULT_PREFS: Prefs = {
   showHeadingLevelLabels: false,
   colorHeadings: false,
   indentSections: false,
+  sectionIndentWidth: DEFAULT_SECTION_INDENT_WIDTH,
   headingStyles: {},
   listIndentGuides: true,
   linkPopoverOnHover: true,
@@ -1590,6 +1598,7 @@ function normalizePrefs(p: Partial<Prefs>): Prefs {
     headingStyles: normalizeHeadingStyles(p.headingStyles),
     indentSections:
       typeof p.indentSections === 'boolean' ? p.indentSections : DEFAULT_PREFS.indentSections,
+    sectionIndentWidth: normalizeSectionIndentWidth(p.sectionIndentWidth),
     listIndentGuides:
       typeof p.listIndentGuides === 'boolean'
         ? p.listIndentGuides
@@ -2552,22 +2561,39 @@ const undoRecurrence = trackTaskWrite(async (task: VaultTask, written: string, b
 /** Check off (or with `skip`, skip) a recurring task in its note: the next
  *  occurrence above it, the task itself a record. False when `task` is not an
  *  open recurring task, so the caller can toggle it as usual. */
-async function completeRecurringTaskInNote(task: VaultTask, skip: boolean): Promise<boolean> {
-  if (task.kind === 'file' || task.checked || !/@repeat:/i.test(task.rawText)) return false
+/** The text a task write starts from: the open buffer, else the note on
+ *  disk. Null (logged) when the read fails, so the write is skipped rather
+ *  than thrown at a caller running several of them. */
+async function taskNoteBody(path: string, buffered: string | undefined, what: string): Promise<string | null> {
+  if (buffered !== undefined) return buffered
+  try {
+    return (await window.zen.readNote(path)).body
+  } catch (err) {
+    console.error(`readNote (${what}) failed`, err)
+    return null
+  }
+}
+
+/** Undefined when the task is not a recurring one to complete here (the
+ *  caller toggles it as usual); otherwise whether the note was written. */
+async function completeRecurringTaskInNote(
+  task: VaultTask,
+  skip: boolean
+): Promise<boolean | undefined> {
+  if (task.kind === 'file' || task.checked || !/@repeat:/i.test(task.rawText)) return undefined
   const path = task.sourcePath
   let body: string
   try {
     body = useStore.getState().noteContents[path]?.body ?? (await window.zen.readNote(path)).body
   } catch (err) {
     console.error('readNote (recurring task) failed', err)
-    return false
+    return undefined
   }
   const done = recurringCompletionFor(task, body, skip)
-  if (!done) return false
-  if (await writeTaskNoteBody(path, done.body)) {
-    replaceInlineTasksForNote(task, done.body)
-    announceRecurrence(task, done, body, skip)
-  }
+  if (!done) return undefined
+  if (!(await writeTaskNoteBody(path, done.body))) return false
+  replaceInlineTasksForNote(task, done.body)
+  announceRecurrence(task, done, body, skip)
   return true
 }
 
@@ -2606,11 +2632,18 @@ function applyTaskMutationsToTask(task: VaultTask, mutations: TaskMutation[]): V
       }
       case 'set-due': {
         const due = m.due ?? undefined
-        if (next.due !== due) next = { ...next, due }
+        // A date written on the line is no longer the daily note's.
+        if (next.due !== due) next = { ...next, due, ...(due ? { dueInferred: false } : {}) }
         break
       }
       case 'set-field': {
         const value = m.value ?? undefined
+        // A task note keeps its planned day in frontmatter `scheduled:`, read
+        // into `scheduled`, not into the fields a checkbox line carries.
+        if (m.key === PLANNED_DAY_FIELD && next.kind === 'file') {
+          next = { ...next, scheduled: value }
+          break
+        }
         const fields = { ...next.fields }
         if (value == null) delete fields[m.key]
         else fields[m.key] = value
@@ -2724,7 +2757,7 @@ function queueTaskMutation(path: string, run: () => Promise<void>): Promise<void
  * before anything is queued, so the queue alone has a blind spot exactly where
  * a close is most likely to land.
  */
-const inFlightTaskMutations = new Set<Promise<void>>()
+const inFlightTaskMutations = new Set<Promise<unknown>>()
 
 /**
  * Wait for every task write in flight to settle.
@@ -2903,6 +2936,7 @@ function collectPrefs(s: {
   showHeadingLevelLabels: boolean
   colorHeadings: boolean
   indentSections: boolean
+  sectionIndentWidth: number
   headingStyles: Record<string, string>
   listIndentGuides: boolean
   linkPopoverOnHover: boolean
@@ -3038,6 +3072,7 @@ function collectPrefs(s: {
     showHeadingLevelLabels: s.showHeadingLevelLabels,
     colorHeadings: s.colorHeadings,
     indentSections: s.indentSections,
+    sectionIndentWidth: s.sectionIndentWidth,
     headingStyles: s.headingStyles,
     listIndentGuides: s.listIndentGuides,
     linkPopoverOnHover: s.linkPopoverOnHover,
@@ -3667,6 +3702,7 @@ interface Store {
   showHeadingLevelLabels: boolean
   colorHeadings: boolean
   indentSections: boolean
+  sectionIndentWidth: number
   headingStyles: Record<string, string>
   listIndentGuides: boolean
   linkPopoverOnHover: boolean
@@ -4152,18 +4188,19 @@ interface Store {
   /** Open the note containing `task` and place the cursor on that line. */
   openTaskAt: (task: VaultTask) => Promise<void>
   /** Flip a task's checkbox. Reuses `toggleTaskAtIndex` so the file round-
-   *  trips exactly — works whether or not the note is currently open. */
-  toggleTaskFromList: (task: VaultTask) => Promise<void>
+   *  trips exactly, whether or not the note is currently open.
+   *  Resolves true when the note's text changed, see `TaskWritten`. */
+  toggleTaskFromList: (task: VaultTask) => Promise<TaskWritten>
   /** Toggle a task's cancelled state (`[-]` inline, `status: cancelled` for a
    *  file-task). Cancelled = intentionally abandoned, distinct from done. (#450) */
   /** Skip one occurrence of a recurring task (#1036): the record is written
    *  cancelled and the next occurrence goes above it. */
   skipTaskOccurrence: (task: VaultTask) => Promise<void>
-  cancelTaskFromList: (task: VaultTask) => Promise<void>
+  cancelTaskFromList: (task: VaultTask) => Promise<TaskWritten>
   /** Toggle a task's in-progress state (`[/]` inline, `status: in-progress` for
    *  a file-task). Still open work: it keeps its place in Today rather than
    *  moving to a group of its own. (#512) */
-  startTaskFromList: (task: VaultTask) => Promise<void>
+  startTaskFromList: (task: VaultTask) => Promise<TaskWritten>
   /** Apply one or more structured mutations to the task line on disk
    *  and reflect them locally. Used by the Kanban DnD pipeline to
    *  flip checked / waiting / priority without forcing the user to
@@ -4173,7 +4210,7 @@ interface Store {
   applyTaskMutation: (
     task: VaultTask,
     mutation: TaskMutation | TaskMutation[]
-  ) => Promise<void>
+  ) => Promise<TaskWritten>
   /** Delete a task's line from its note (the right-click "Delete" action). */
   deleteTaskFromList: (task: VaultTask) => Promise<void>
   /** Physically move a task's line into the daily note for `dateIso`,
@@ -4183,7 +4220,7 @@ interface Store {
   /** Forward a task to another note (#316): leaves `[>]` + a link to the target
    *  on the original, and appends a fresh `- [ ]` copy (backlinked) to the
    *  target note. */
-  forwardTask: (task: VaultTask, targetPath: string) => Promise<void>
+  forwardTask: (task: VaultTask, targetPath: string) => Promise<TaskWritten>
   setTasksFilter: (q: string) => void
   setTasksViewMode: (mode: TasksViewMode) => void
   /** Toggle whether archived notes' tasks stay on the Tasks surfaces (#540). */
@@ -4391,6 +4428,7 @@ interface Store {
   setShowHeadingLevelLabels: (on: boolean) => void
   setColorHeadings: (on: boolean) => void
   setIndentSections: (on: boolean) => void
+  setSectionIndentWidth: (width: number) => void
   setHeadingStyle: (level: HeadingLevel, prop: HeadingStyleProp, value: string | null) => void
   resetHeadingStyles: () => void
   setListIndentGuides: (on: boolean) => void
@@ -4954,22 +4992,42 @@ const folderMutationBlocks = (path: string): boolean =>
     ([prefix, vault]) => vault === useStore.getState().vault && mutationContains(prefix, path)
   )
 
-/** Register every task writer, including actions that write a closed note directly. */
-function trackTaskWrite<Args extends unknown[]>(
-  work: (...args: Args) => Promise<void>
-): (...args: Args) => Promise<void> {
+/**
+ * What a task action resolves to: true when it changed the note's text (on
+ * disk, or in the open buffer). Anything else, a refused write included,
+ * means nothing changed. The Tasks list's bulk actions count by it (#1123).
+ */
+export type TaskWritten = boolean | void
+
+/**
+ * Why a task write would be refused right now, or null when it may go ahead.
+ * Exported for the Tasks list's bulk actions, which ask once before a batch
+ * instead of leaving every task in it to raise the same toast.
+ */
+export function taskWriteBlock(): { message: string; kind: 'error' | 'info' } | null {
+  if ([...uncertainFolderMutations.values()].includes(useStore.getState().vault)) {
+    return { message: 'Reload the vault before changing tasks after a failed file operation.', kind: 'error' }
+  }
+  if (workspaceWritesBlocked() || folderMutations.size > 0 || databaseRowActions.size > 0) {
+    return { message: 'Wait for the file operation to finish before changing tasks.', kind: 'info' }
+  }
+  return null
+}
+
+/** Register every task writer, including actions that write a closed note
+ *  directly. A refused write resolves undefined. */
+function trackTaskWrite<Args extends unknown[], R = void>(
+  work: (...args: Args) => Promise<R>
+): (...args: Args) => Promise<R | undefined> {
   return async (...args) => {
-    if ([...uncertainFolderMutations.values()].includes(useStore.getState().vault)) {
-      useToastStore.getState().addToast('Reload the vault before changing tasks after a failed file operation.', 'error')
-      return
-    }
-    if (workspaceWritesBlocked() || folderMutations.size > 0 || databaseRowActions.size > 0) {
-      useToastStore.getState().addToast('Wait for the file operation to finish before changing tasks.', 'info')
-      return
+    const block = taskWriteBlock()
+    if (block) {
+      useToastStore.getState().addToast(block.message, block.kind)
+      return undefined
     }
     const running = work(...args)
     inFlightTaskMutations.add(running)
-    try { await running } finally { inFlightTaskMutations.delete(running) }
+    try { return await running } finally { inFlightTaskMutations.delete(running) }
   }
 }
 
@@ -6855,6 +6913,7 @@ export const useStore = create<Store>((set, get) => {
   showHeadingLevelLabels: loadPrefs().showHeadingLevelLabels,
   colorHeadings: loadPrefs().colorHeadings,
   indentSections: loadPrefs().indentSections,
+  sectionIndentWidth: loadPrefs().sectionIndentWidth,
   headingStyles: loadPrefs().headingStyles,
   listIndentGuides: loadPrefs().listIndentGuides,
   linkPopoverOnHover: loadPrefs().linkPopoverOnHover,
@@ -8085,12 +8144,16 @@ export const useStore = create<Store>((set, get) => {
 
   toggleTaskFromList: trackTaskWrite(async (task) => {
     // Checking off a recurring task writes its next occurrence (#1036).
-    if (!task.checked && (await completeRecurringTaskInNote(task, false))) return
+    if (!task.checked) {
+      const recurring = await completeRecurringTaskInNote(task, false)
+      if (recurring !== undefined) return recurring
+    }
     const state = get()
     const path = task.sourcePath
     const openBuffer = state.noteContents[path]
     // Prefer the live buffer for open notes so we don't stomp unsaved edits.
-    const body = openBuffer?.body ?? (await window.zen.readNote(path)).body
+    const body = await taskNoteBody(path, openBuffer?.body, 'toggle')
+    if (body === null) return false
     // A file-task's completion lives in frontmatter (`status`/`completedDate`),
     // not a checkbox char.
     const nextChecked = !task.checked
@@ -8098,7 +8161,7 @@ export const useStore = create<Store>((set, get) => {
       task.kind === 'file'
         ? setTaskFileStatus(body, nextChecked, toIsoDateLocal(new Date()))
         : toggleTaskAtIndex(body, task.taskIndex, nextChecked)
-    if (nextBody === body) return
+    if (nextBody === body) return false
 
     if (openBuffer) {
       // Push through the normal open-note pipeline — marks dirty and lets
@@ -8109,7 +8172,7 @@ export const useStore = create<Store>((set, get) => {
         await window.zen.writeNote(path, nextBody)
       } catch (err) {
         console.error('writeNote (toggle) failed', err)
-        return
+        return false
       }
     }
 
@@ -8125,6 +8188,7 @@ export const useStore = create<Store>((set, get) => {
           : t
       )
     }))
+    return true
   }),
 
   skipTaskOccurrence: trackTaskWrite(async (task) => {
@@ -8134,13 +8198,14 @@ export const useStore = create<Store>((set, get) => {
   cancelTaskFromList: trackTaskWrite(async (task) => {
     const path = task.sourcePath
     const openBuffer = get().noteContents[path]
-    const body = openBuffer?.body ?? (await window.zen.readNote(path)).body
+    const body = await taskNoteBody(path, openBuffer?.body, 'cancel')
+    if (body === null) return false
     const nextCancelled = !task.cancelled
     const nextBody =
       task.kind === 'file'
         ? setTaskFileCancelled(body, nextCancelled)
         : setTaskCancelledAtIndex(body, task.taskIndex, nextCancelled)
-    if (nextBody === body) return
+    if (nextBody === body) return false
 
     if (openBuffer) {
       get().updateNoteBody(path, nextBody)
@@ -8149,7 +8214,7 @@ export const useStore = create<Store>((set, get) => {
         await window.zen.writeNote(path, nextBody)
       } catch (err) {
         console.error('writeNote (cancel) failed', err)
-        return
+        return false
       }
     }
 
@@ -8163,18 +8228,20 @@ export const useStore = create<Store>((set, get) => {
           : t
       )
     }))
+    return true
   }),
 
   startTaskFromList: trackTaskWrite(async (task) => {
     const path = task.sourcePath
     const openBuffer = get().noteContents[path]
-    const body = openBuffer?.body ?? (await window.zen.readNote(path)).body
+    const body = await taskNoteBody(path, openBuffer?.body, 'start')
+    if (body === null) return false
     const nextInProgress = !task.inProgress
     const nextBody =
       task.kind === 'file'
         ? setTaskFileInProgress(body, nextInProgress)
         : setTaskInProgressAtIndex(body, task.taskIndex, nextInProgress)
-    if (nextBody === body) return
+    if (nextBody === body) return false
 
     if (openBuffer) {
       get().updateNoteBody(path, nextBody)
@@ -8183,7 +8250,7 @@ export const useStore = create<Store>((set, get) => {
         await window.zen.writeNote(path, nextBody)
       } catch (err) {
         console.error('writeNote (start) failed', err)
-        return
+        return false
       }
     }
 
@@ -8197,11 +8264,13 @@ export const useStore = create<Store>((set, get) => {
           : t
       )
     }))
+    return true
   }),
 
   applyTaskMutation: trackTaskWrite(async (task, mutation) => {
     const mutations: TaskMutation[] = Array.isArray(mutation) ? mutation : [mutation]
-    if (mutations.length === 0) return
+    if (mutations.length === 0) return false
+    let written = false
 
     const path = task.sourcePath
     const optimisticTask = applyTaskMutationsToTask(task, mutations)
@@ -8299,6 +8368,7 @@ export const useStore = create<Store>((set, get) => {
         // breath so a third move in the chain never reads a stale base.
         if (latestOpenBuffer && latestState.noteDirty[path]) {
           get().updateNoteBody(path, nextBody)
+          written = true
         } else {
           try {
             await window.zen.writeNote(path, nextBody)
@@ -8307,6 +8377,7 @@ export const useStore = create<Store>((set, get) => {
             if (hasOptimisticChange) void get().rescanTasksForPath(path)
             return
           }
+          written = true
           if (latestOpenBuffer) {
             set((s) => {
               const cached = s.noteContents[path]
@@ -8329,6 +8400,7 @@ export const useStore = create<Store>((set, get) => {
     } finally {
       inFlightTaskMutations.delete(running)
     }
+    return written
   }),
 
   deleteTaskFromList: async (task) => {
@@ -8372,16 +8444,31 @@ export const useStore = create<Store>((set, get) => {
   moveTaskToDate: trackTaskWrite(async (task, dateIso) => {
     const parsed = parseIsoDateLocal(dateIso)
     if (!parsed) return
+    // A planned task with a due date of its own keeps that date: it is the
+    // deadline, and moving the task says which day the work happens, so the
+    // move re-plans it for that day (#1119). Rewriting `due:` here lost the
+    // deadline: "Move to its day's note" on `due:2026-12-04
+    // @scheduled:2026-12-02` landed in the Dec 2 note with no date at all.
+    const keepsDeadline = !!plannedDay(task) && !!task.due && !task.dueInferred
+    const replan: TaskMutation = { kind: 'set-field', key: PLANNED_DAY_FIELD, value: dateIso }
+    // Otherwise moving a task to a day puts it on that day by its date, so a
+    // planned day it had for another one goes: left on the line it would keep
+    // the task where it was planned, not where it was just moved.
+    const unplan: TaskMutation[] = plannedDay(task)
+      ? [{ kind: 'set-field', key: PLANNED_DAY_FIELD, value: null }]
+      : []
+    const toDay = (due: string | null): TaskMutation[] =>
+      keepsDeadline ? [replan] : [{ kind: 'set-due', due }, ...unplan]
     // A file-task isn't a line that can move into a daily note; rescheduling it
     // just rewrites its frontmatter `due`.
     if (task.kind === 'file') {
-      await get().applyTaskMutation(task, { kind: 'set-due', due: dateIso })
+      await get().applyTaskMutation(task, toDay(dateIso))
       return
     }
     const settings = normalizeVaultSettings(get().vaultSettings)
     // No daily notes to move into — just set the due date instead.
     if (!settings.dailyNotes.enabled) {
-      await get().applyTaskMutation(task, { kind: 'set-due', due: dateIso })
+      await get().applyTaskMutation(task, toDay(dateIso))
       return
     }
     const target = await get().ensureDailyNoteForDate(parsed)
@@ -8389,7 +8476,7 @@ export const useStore = create<Store>((set, get) => {
     const inferDue = settings.dailyNotes.tasksDueOnNoteDate
     // Already in that day's note — nothing to relocate; just align its due.
     if (target.path === task.sourcePath) {
-      await get().applyTaskMutation(task, { kind: 'set-due', due: inferDue ? null : dateIso })
+      await get().applyTaskMutation(task, toDay(inferDue ? null : dateIso))
       return
     }
 
@@ -8409,7 +8496,9 @@ export const useStore = create<Store>((set, get) => {
     // Moving INTO the target day's note: with implicit due on, a bare line
     // already reads as that day, so strip any `due:` token; otherwise write the
     // explicit date.
-    const movedLine = setTaskDueAtIndex(line, 0, inferDue ? null : dateIso)
+    const movedLine = keepsDeadline
+      ? setTaskFieldAtIndex(line, 0, PLANNED_DAY_FIELD, dateIso)
+      : setTaskFieldAtIndex(setTaskDueAtIndex(line, 0, inferDue ? null : dateIso), 0, PLANNED_DAY_FIELD, null)
 
     // Insert into the destination note's Tasks section when one exists;
     // otherwise append to the end of the note.
@@ -8460,9 +8549,9 @@ export const useStore = create<Store>((set, get) => {
   }),
 
   forwardTask: trackTaskWrite(async (task, targetPath) => {
-    if (!targetPath || targetPath === task.sourcePath) return
+    if (!targetPath || targetPath === task.sourcePath) return false
     const targetMeta = get().notes.find((n) => n.path === targetPath)
-    if (!targetMeta) return
+    if (!targetMeta) return false
 
     const srcBuffer = get().noteContents[task.sourcePath]
     const tgtBuffer = get().noteContents[targetPath]
@@ -8473,7 +8562,7 @@ export const useStore = create<Store>((set, get) => {
       tgtBody = tgtBuffer?.body ?? (await window.zen.readNote(targetPath)).body
     } catch (err) {
       console.error('forwardTask read failed', err)
-      return
+      return false
     }
 
     // Cross-links are title-based wikilinks (navigable + resolver-friendly).
@@ -8488,7 +8577,7 @@ export const useStore = create<Store>((set, get) => {
       task.taskIndex,
       forwardLink
     )
-    if (nextSrc === srcBody) return
+    if (nextSrc === srcBody) return false
 
     // Copy: a fresh open task in the target, backlinked to the origin, with the
     // subtree beneath it verbatim so the destination holds a faithful copy of
@@ -8497,22 +8586,28 @@ export const useStore = create<Store>((set, get) => {
     const copyLine = `- [ ] ${task.content} ${backLink}`.replace(/\s+$/u, '')
     const nextTgt = insertTasksUnderTasksHeading(tgtBody, [copyLine, ...childLines])
 
-    if (srcBuffer) get().updateNoteBody(task.sourcePath, nextSrc)
-    else {
-      try {
-        await window.zen.writeNote(task.sourcePath, nextSrc)
-      } catch (err) {
-        console.error('forwardTask write source failed', err)
-        return
-      }
-    }
+    // The copy goes first: if it cannot be written, nothing has changed and
+    // the task is still open where it was. Writing the `[>]` first left a
+    // task marked forwarded with no copy anywhere when the target failed.
     if (tgtBuffer) get().updateNoteBody(targetPath, nextTgt)
     else {
       try {
         await window.zen.writeNote(targetPath, nextTgt)
       } catch (err) {
         console.error('forwardTask write target failed', err)
-        return
+        return false
+      }
+    }
+    if (srcBuffer) get().updateNoteBody(task.sourcePath, nextSrc)
+    else {
+      try {
+        await window.zen.writeNote(task.sourcePath, nextSrc)
+      } catch (err) {
+        // The copy landed and the original is still open: show the copy, and
+        // count the task as not forwarded.
+        console.error('forwardTask write source failed', err)
+        void get().rescanTasksForPath(targetPath)
+        return false
       }
     }
 
@@ -8535,6 +8630,7 @@ export const useStore = create<Store>((set, get) => {
         ...tgtTasks
       ]
     }))
+    return true
   }),
 
   setTasksFilter: (q) => set({ tasksFilter: q, taskCursorIndex: 0 }),
@@ -10533,6 +10629,10 @@ export const useStore = create<Store>((set, get) => {
   },
   setIndentSections: (on) => {
     set({ indentSections: on })
+    savePrefs(collectPrefs(get()))
+  },
+  setSectionIndentWidth: (width) => {
+    set({ sectionIndentWidth: normalizeSectionIndentWidth(width) })
     savePrefs(collectPrefs(get()))
   },
   setHeadingStyle: (level, prop, value) => {

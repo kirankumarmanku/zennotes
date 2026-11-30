@@ -18,7 +18,7 @@ import type { NoteContent, NoteMeta } from '@shared/ipc'
 import {
   filterTasksForDisplay,
   inferDailyTaskDueDates,
-  tasksDueOn,
+  tasksOnDay,
   type VaultTask,
 } from '@shared/tasks'
 import { useStore } from '../store'
@@ -53,7 +53,14 @@ import { ContextMenu, type ContextMenuItem } from './ContextMenu'
 import { LazyNoteHoverPreview as NoteHoverPreview } from './LazyNoteHoverPreview'
 import { CalendarDayCard } from './CalendarDayCard'
 import { dayCardPlacement, type DayCardPlacement } from '../lib/calendar-day-card'
-import { buildTaskMenuItems } from '../lib/task-context-menu'
+import {
+  buildTaskMenuItems,
+  canPlanTask,
+  planTask,
+  planTaskForToday
+} from '../lib/task-context-menu'
+import { TaskDeadlineFlag, TaskPlanBadge } from './TaskRecurrenceBadges'
+import { nudgedDueDate } from '@shared/task-planning'
 import { taskTail } from '../lib/task-tail'
 import {
   findMeetingNote,
@@ -284,8 +291,8 @@ export function CalendarPanel({
 
   // The selected day's tasks drive the keyboard "active task" cursor.
   const selectedDayTasks = useMemo(
-    () => tasksDueOn(inferredTasks, selectedIso),
-    [inferredTasks, selectedIso]
+    () => tasksOnDay(inferredTasks, selectedIso, todayIso),
+    [inferredTasks, selectedIso, todayIso]
   )
   const activeIdx = Math.min(activeTaskIndex, Math.max(0, selectedDayTasks.length - 1))
   useEffect(() => {
@@ -577,6 +584,12 @@ export function CalendarPanel({
             label: `Just set due: ${dropLabel}`,
             onSelect: () => void applyTaskMutation(task, { kind: 'set-due', due: iso }),
           },
+          {
+            // The deadline stays; only the day to work on it moves (#1119).
+            label: `Plan for ${dropLabel}`,
+            disabled: !canPlanTask(task),
+            onSelect: () => void planTask(task, iso),
+          },
         ],
       })
     },
@@ -748,17 +761,21 @@ export function CalendarPanel({
         if (cur) {
           if (e.key === '>' || e.key === '<') {
             consume()
-            const d = new Date(
-              selectedDate.getFullYear(),
-              selectedDate.getMonth(),
-              selectedDate.getDate() + (e.key === '>' ? 1 : -1)
-            )
-            void applyTaskMutation(cur, { kind: 'set-due', due: isoDateStr(d) })
+            // From the task's due date, not the selected day, which for a
+            // planned task is its planned day.
+            const due = nudgedDueDate(cur, isoDateStr(selectedDate), e.key === '>' ? 1 : -1)
+            void applyTaskMutation(cur, { kind: 'set-due', due })
             return
           }
           if (e.key === 'T') {
             consume()
             void applyTaskMutation(cur, { kind: 'set-due', due: todayIso })
+            return
+          }
+          // Plan for today (#1119), as on the big calendar.
+          if (e.key === 'p') {
+            consume()
+            void planTaskForToday(cur, today)
             return
           }
           if (e.key === 'x' || e.key === ' ') {
@@ -962,6 +979,10 @@ export function CalendarPanel({
         {task.sourcePath !== (dailyByDate.get(dayIso)?.path ?? '') && (
           <span className="shrink-0 truncate text-2xs text-ink-400">{task.noteTitle}</span>
         )}
+        <span className="contents text-2xs text-ink-500">
+          <TaskPlanBadge task={task} compact />
+          <TaskDeadlineFlag task={task} todayIso={todayIso} />
+        </span>
         <CloudTaskConflictIndicator path={task.sourcePath} />
       </div>
     )
@@ -1265,7 +1286,7 @@ export function CalendarPanel({
           <div className="min-h-0 flex-1 space-y-2 overflow-y-auto">
             {weekDays.map((day) => {
               const iso = isoDateStr(day)
-              const dayTasks = tasksDueOn(inferredTasks, iso)
+              const dayTasks = tasksOnDay(inferredTasks, iso, todayIso)
               const dayMeetings = meetingsByDay.get(iso) ?? []
               const isSel = iso === selectedIso
               const isDragOver = dragOverIso === iso

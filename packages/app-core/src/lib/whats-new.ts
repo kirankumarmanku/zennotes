@@ -40,6 +40,40 @@ export const CLOUD_ANNOUNCEMENT = {
 
 export const WHATS_NEW: readonly WhatsNewEntry[] = [
   {
+    version: '2.95.0',
+    highlights: [
+      {
+        title: 'Select several tasks and change them at once',
+        body: 'In the Tasks list, Cmd/Ctrl-click or Shift-click tasks, use Shift+Up and Down, or Cmd/Ctrl+A for every task the list shows. In Vim mode, V starts a selection that j and k stretch, and x, i, c, @, p and > act on all of it. The selection bar marks them done, gives them a due date, forwards them to a note, and Actions… holds the rest.'
+      },
+      {
+        title: 'Atlas stays quiet when nothing moves',
+        body: 'Once the graph settles, Atlas stops redrawing the same picture, and its sky only drifts while the window has focus, so an open Atlas no longer keeps a CPU core busy.'
+      },
+      {
+        title: 'zn 0.20.0',
+        body: 'The bundled zn places a task on its planned day in its Tasks list, board and calendars, the same rule as the app, and Plan for… in its task menu sets one.'
+      }
+    ]
+  },
+  {
+    version: '2.94.0',
+    highlights: [
+      {
+        title: 'Plan a task for a day without moving its deadline',
+        body: 'A task can now say which day you will work on it as well as when it is due: add @scheduled:2026-12-02 next to due:, choose Plan for… in a task’s right-click menu, or press p in Vim mode to plan it for today. The task shows on its planned day in Tasks, the board, both calendars and the Timeline, and it only turns late when its due date passes.'
+      },
+      {
+        title: 'Choose how far Indent sections moves in',
+        body: 'Settings, Typography, Headings, Indent width sets how many spaces each heading level moves in, from 1 to 8. :indentsections 4 sets it from the editor.'
+      },
+      {
+        title: 'Task block ids stay linked',
+        body: 'Setting a due date, priority or first tag on a task that ends in a ^block-id no longer breaks links to it. In the Tasks calendar, [ and ] change the month again.'
+      }
+    ]
+  },
+  {
     version: '2.93.1',
     highlights: [
       {
