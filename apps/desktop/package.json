@@ -226,6 +226,8 @@
         "CFBundleName": "ZenNotes",
         "CFBundleDisplayName": "ZenNotes",
         "NSLocalNetworkUsageDescription": "ZenNotes needs local network access to connect to a self-hosted ZenNotes server on your network.",
+      "NSCalendarsFullAccessUsageDescription": "ZenNotes reads your calendars to list your meetings and start notes on them. It never changes an event.",
+      "NSCalendarsUsageDescription": "ZenNotes reads your calendars to list your meetings and start notes on them. It never changes an event.",
         "CFBundleDocumentTypes": [
           {
             "CFBundleTypeName": "Markdown Document",

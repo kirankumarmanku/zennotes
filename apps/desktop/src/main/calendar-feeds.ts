@@ -4,7 +4,8 @@ import path from 'node:path'
 import type {
   CalendarFeedSummary,
   CalendarMeetingsResult,
-  CalendarSourcesResult
+  CalendarSourcesResult,
+  DeviceCalendarsHost
 } from '@zennotes/bridge-contract/calendar'
 import {
   CalendarFeedsService as SharedCalendarFeedsService,
@@ -17,11 +18,12 @@ export type { CalendarFeedSecrets, CalendarVaultRef }
 export { CalendarFeedInputError, normalizeFeedAddress } from '@zennotes/shared-domain/calendar-feeds'
 
 /**
- * The person's calendars, read from .ics feeds, for notes on meetings. The
- * rules (read-only, the address only in secure storage, caching, error
- * sentences) are shared-domain's CalendarFeedsService, which the phones use
- * too; this file gives it the desktop's storage, `<storage>/feeds.json`, and
- * Node's fetch.
+ * The person's calendars, read from .ics feeds and, on a Mac, from the
+ * Calendar app (mac-calendars.ts), for notes on meetings. The rules
+ * (read-only, the address only in secure storage, caching, error sentences,
+ * each vault's own choice) are shared-domain's CalendarFeedsService, which
+ * the phones use too; this file gives it the desktop's storage,
+ * `<storage>/feeds.json`, and Node's fetch.
  */
 
 export interface CalendarFeedsDependencies {
@@ -31,6 +33,10 @@ export interface CalendarFeedsDependencies {
   /** IANA zone for floating times. Defaults to this computer's. */
   timeZone?: () => string
   now?: () => number
+  /** The computer's own calendars (the Mac Calendar app). Without it, only feeds. */
+  deviceCalendars?: DeviceCalendarsHost
+  /** How pages name this computer: "Mac", or "computer" elsewhere. */
+  device?: string
 }
 
 const FETCH_TIMEOUT_MS = 20_000
@@ -43,7 +49,8 @@ export class CalendarFeedsService {
     const fetcher = dependencies.fetch ?? ((url, init) => fetch(url, { ...init, redirect: 'follow' }))
     this.shared = new SharedCalendarFeedsService({
       secrets: dependencies.secrets,
-      device: 'computer',
+      device: dependencies.device ?? 'computer',
+      ...(dependencies.deviceCalendars ? { deviceCalendars: dependencies.deviceCalendars } : {}),
       ...(dependencies.timeZone ? { timeZone: dependencies.timeZone } : {}),
       ...(dependencies.now ? { now: dependencies.now } : {}),
       store: {
@@ -95,10 +102,18 @@ export class CalendarFeedsService {
     return this.shared.meetings(fromIso, toIso, vault)
   }
 
-  /** The vault's calendars. The Mac's own calendars are not read yet, so
-   *  these are the .ics feeds. */
+  /** The vault's calendars: the Mac's own (once access is allowed) and the .ics feeds. */
   sources(vault: CalendarVaultRef | null): Promise<CalendarSourcesResult> {
     return this.shared.sources(vault)
+  }
+
+  /** Shows macOS's calendar question, once; answers with the vault's calendars. */
+  requestDeviceAccess(vault: CalendarVaultRef | null): Promise<CalendarSourcesResult> {
+    return this.shared.requestDeviceAccess(vault)
+  }
+
+  openDeviceSettings(): Promise<void> {
+    return this.shared.openDeviceSettings()
   }
 
   choose(vault: CalendarVaultRef | null, ids: unknown): Promise<CalendarSourcesResult> {

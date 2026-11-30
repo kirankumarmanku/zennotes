@@ -167,6 +167,8 @@ export const IPC = {
   CALENDAR_MEETINGS: 'calendar-feeds:meetings',
   CALENDAR_SOURCES: 'calendar-feeds:sources',
   CALENDAR_SET_VAULT: 'calendar-feeds:set-vault',
+  CALENDAR_DEVICE_REQUEST_ACCESS: 'calendar-feeds:device-request-access',
+  CALENDAR_DEVICE_OPEN_SETTINGS: 'calendar-feeds:device-open-settings',
   APP_UPDATER_CHECK_WITH_UI: 'app-updater:check-with-ui',
   APP_UPDATER_DOWNLOAD: 'app-updater:download',
   APP_UPDATER_INSTALL: 'app-updater:install',

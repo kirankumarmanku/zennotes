@@ -357,6 +357,9 @@ const api: ZenBridge = {
   calendarSources: (): Promise<CalendarSourcesResult> => ipcRenderer.invoke(IPC.CALENDAR_SOURCES),
   setVaultCalendars: (sourceIds: string[]): Promise<CalendarSourcesResult> =>
     ipcRenderer.invoke(IPC.CALENDAR_SET_VAULT, sourceIds),
+  requestDeviceCalendarAccess: (): Promise<CalendarSourcesResult> =>
+    ipcRenderer.invoke(IPC.CALENDAR_DEVICE_REQUEST_ACCESS),
+  openDeviceCalendarSettings: (): Promise<void> => ipcRenderer.invoke(IPC.CALENDAR_DEVICE_OPEN_SETTINGS),
   s3SyncStatus: (): Promise<S3SyncStatus> => ipcRenderer.invoke(IPC.S3_SYNC_STATUS),
   s3SyncSave: (input: S3SyncSettingsInput): Promise<S3SyncRunResult> => ipcRenderer.invoke(IPC.S3_SYNC_SAVE, input),
   s3SyncNow: (): Promise<S3SyncRunResult> => ipcRenderer.invoke(IPC.S3_SYNC_NOW),

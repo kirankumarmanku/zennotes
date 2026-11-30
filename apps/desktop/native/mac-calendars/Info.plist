@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>CFBundleIdentifier</key>
+    <string>__APP_ID__.calendars</string>
+    <key>CFBundleName</key>
+    <string>zotly-calendars</string>
+    <key>CFBundleShortVersionString</key>
+    <string>__VERSION__</string>
+    <key>CFBundleVersion</key>
+    <string>__VERSION__</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>__USAGE__</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>__USAGE__</string>
+  </dict>
+</plist>

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -7,6 +7,12 @@ import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { refreshDmgEntries } from './zotly-mac-feed.mjs'
+import {
+  CALENDAR_USAGE,
+  MAC_CALENDARS_HELPER,
+  helperInfoPlist,
+  swiftcArguments
+} from '../../apps/desktop/scripts/build-mac-calendars.mjs'
 
 const require = createRequire(import.meta.url)
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -148,5 +154,50 @@ describe('refreshDmgEntries', () => {
   it('leaves a feed with no .dmg as it was', () => {
     const zipOnly = feed.replace(/ {2}- url: [^\n]*dmg\n[^\n]*\n[^\n]*\n/, '')
     assert.equal(refreshDmgEntries(zipOnly, () => assert.fail('no dmg')), zipOnly)
+  })
+})
+
+describe('Mac Calendar app access', () => {
+  const desktop = path.join(root, 'apps/desktop')
+  const read = (file) => readFileSync(path.join(desktop, file), 'utf8')
+
+  it('asks for calendars in the app\'s own Info.plist, on macOS 14 and earlier', () => {
+    const info = pkg.build.mac.extendInfo
+    assert.equal(info.NSCalendarsFullAccessUsageDescription, CALENDAR_USAGE)
+    assert.equal(info.NSCalendarsUsageDescription, CALENDAR_USAGE)
+    assert.equal(zotlyConfig.mac.extendInfo.NSCalendarsFullAccessUsageDescription, CALENDAR_USAGE)
+  })
+
+  it('signs the app and its helpers with the calendars entitlement', () => {
+    for (const file of ['build/entitlements.mac.plist', 'build/entitlements.mac.inherit.plist', 'native/mac-calendars/calendars.entitlements']) {
+      assert.match(read(file), /<key>com\.apple\.security\.personal-information\.calendars<\/key>\s*<true\/>/, file)
+    }
+  })
+
+  it('builds the helper in afterPack, for each architecture, under the name the app runs', () => {
+    assert.match(read('build/after-pack.js'), /buildMacCalendars\(/)
+    assert.match(read('src/main/mac-calendars.ts'), new RegExp(`MAC_CALENDARS_HELPER = '${MAC_CALENDARS_HELPER}'`))
+    for (const [arch, target] of [['arm64', 'arm64-apple-macos12.0'], ['x64', 'x86_64-apple-macos12.0']]) {
+      const args = swiftcArguments({ arch, sdk: '/sdk', infoPlist: '/w/Info.plist', output: '/w/out' })
+      assert.equal(args[args.indexOf('-target') + 1], target)
+      assert.ok(args.includes('EventKit'))
+      assert.ok(args.join(' ').includes('-Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker /w/Info.plist'))
+    }
+    assert.throws(() => swiftcArguments({ arch: 'ia32', sdk: '/sdk', infoPlist: 'i', output: 'o' }), /Unsupported/)
+  })
+
+  it('fills the helper\'s Info.plist for this app', () => {
+    const plist = helperInfoPlist(read('native/mac-calendars/Info.plist'), { appId: 'com.kirankumarmanku.zennotes', version: '2.93.0' })
+    assert.match(plist, /<string>com\.kirankumarmanku\.zennotes\.calendars<\/string>/)
+    assert.match(plist, /<key>NSCalendarsFullAccessUsageDescription<\/key>\s*<string>ZenNotes reads your calendars/)
+    assert.doesNotMatch(plist, /__[A-Z_]+__/)
+    assert.match(helperInfoPlist('<string>__USAGE__</string>', { appId: 'a', version: '1', usage: 'a < b & c' }), /a &lt; b &amp; c/)
+  })
+
+  it('checks each built app for the helper, its architecture and the entitlement', () => {
+    const script = readFileSync(path.join(root, 'tooling/scripts/zotly-mac-release.sh'), 'utf8')
+    assert.match(script, /Contents\/MacOS\/zotly-calendars/)
+    assert.match(script, /lipo -archs "\$helper"/)
+    assert.match(script, /personal-information\.calendars/)
   })
 })

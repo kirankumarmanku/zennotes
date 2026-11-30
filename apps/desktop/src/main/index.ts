@@ -241,6 +241,12 @@ import {
 } from "./secret-store";
 import { S3SyncService } from "./s3-sync/service";
 import { CalendarFeedsService, type CalendarVaultRef } from "./calendar-feeds";
+import {
+  MAC_CALENDAR_SETTINGS_URL,
+  createMacCalendars,
+  helperRunner,
+  macCalendarsHelperPath,
+} from "./mac-calendars";
 import { CloudAuthManager, resolveCloudBaseUrl } from "./cloud-auth";
 import { shouldForceGnomeLibsecret } from "./linux-password-store";
 import { CloudAuthLoopbackServer } from "./cloud-auth-loopback";
@@ -3902,13 +3908,34 @@ let calendarFeedsService: CalendarFeedsService | null = null;
 
 /** The person's calendars, read-only, for notes on meetings. */
 function getCalendarFeedsService(): CalendarFeedsService {
-  calendarFeedsService ??= new CalendarFeedsService({
+  if (calendarFeedsService) return calendarFeedsService;
+  // The Mac Calendar app's calendars, read-only, through the zotly-calendars
+  // helper the packaged app carries. Off macOS, or without the helper, only
+  // .ics feeds.
+  const helper = macCalendarsHelperPath({
+    platform: process.platform,
+    execPath: process.execPath,
+    packaged: app.isPackaged,
+    env: process.env,
+  });
+  calendarFeedsService = new CalendarFeedsService({
     storageDirectory: path.join(app.getPath("userData"), "calendar-feeds"),
     secrets: {
       get: getCalendarFeedSecret,
       set: setCalendarFeedSecret,
       delete: deleteCalendarFeedSecret,
     },
+    ...(process.platform === "darwin" ? { device: "Mac" } : {}),
+    ...(helper
+      ? {
+          deviceCalendars: createMacCalendars({
+            run: helperRunner(helper),
+            openSettings: async () => {
+              await shell.openExternal(MAC_CALENDAR_SETTINGS_URL);
+            },
+          }),
+        }
+      : {}),
   });
   return calendarFeedsService;
 }
@@ -4905,6 +4932,13 @@ function registerIpc(): void {
   handle(IPC.CALENDAR_SET_VAULT, async (_e, ids: unknown) =>
     await getCalendarFeedsService().choose(calendarVaultRef(), ids),
   );
+  // The Mac Calendar app: macOS's question, and its Settings page after a no.
+  handle(IPC.CALENDAR_DEVICE_REQUEST_ACCESS, async () =>
+    await getCalendarFeedsService().requestDeviceAccess(calendarVaultRef()),
+  );
+  handle(IPC.CALENDAR_DEVICE_OPEN_SETTINGS, async () => {
+    await getCalendarFeedsService().openDeviceSettings();
+  });
   handle(IPC.APP_UPDATER_CHECK_WITH_UI, async () => {
     await runMenuUpdateCheck();
   });

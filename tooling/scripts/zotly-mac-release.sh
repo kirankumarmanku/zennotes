@@ -129,6 +129,23 @@ APPS=("$OUT"/mac*/*.app)
 shopt -u nullglob
 [ "${#DMGS[@]}" -gt 0 ] || { echo "electron-builder made no .dmg in $OUT" >&2; exit 1; }
 
+# The Mac Calendar app's calendars come through zotly-calendars (build/after-pack.js). Each app
+# carries it, built for its own architecture, and asks for calendars with the app's own words.
+for app in "${APPS[@]}"; do
+	helper="$app/Contents/MacOS/zotly-calendars"
+	[ -x "$helper" ] || { echo "$app has no zotly-calendars helper." >&2; exit 1; }
+	main_archs="$(lipo -archs "$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")")"
+	[ "$(lipo -archs "$helper")" = "$main_archs" ] \
+		|| { echo "zotly-calendars in $app is built for $(lipo -archs "$helper"), the app for $main_archs." >&2; exit 1; }
+	/usr/libexec/PlistBuddy -c 'Print :NSCalendarsFullAccessUsageDescription' "$app/Contents/Info.plist" >/dev/null \
+		|| { echo "$app has no NSCalendarsFullAccessUsageDescription." >&2; exit 1; }
+	if [ "$UNSIGNED" != "1" ]; then
+		entitlements="$(codesign -d --entitlements - --xml "$app" 2>/dev/null || true)"
+		[[ "$entitlements" == *com.apple.security.personal-information.calendars* ]] \
+			|| { echo "$app is signed without the calendars entitlement." >&2; exit 1; }
+	fi
+done
+
 if [ "$UNSIGNED" = "1" ]; then
 	echo
 	for app in "${APPS[@]}"; do echo "✓ $app  (unsigned test build)"; done

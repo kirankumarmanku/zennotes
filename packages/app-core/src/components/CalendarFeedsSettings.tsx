@@ -30,13 +30,15 @@ function announce(): void {
 /** What the page says about the device's own calendars, by where access stands. */
 export function deviceAccessText(result: CalendarSourcesResult): string | null {
   const device = result.device.label
+  // macOS calls its settings app System Settings; iOS calls it Settings.
+  const settings = device === 'Mac' ? 'System Settings' : 'Settings'
   switch (result.device.access) {
     case 'not-determined':
       return `Allow ZenNotes to read this ${device}’s calendars to choose from them here. It only reads them and never changes an event.`
     case 'denied':
-      return `Calendar access is off for ZenNotes. Turn on Full Access under Settings, Privacy & Security, Calendars to choose from this ${device}’s calendars.`
+      return `Calendar access is off for ZenNotes. Turn on Full Access under ${settings}, Privacy & Security, Calendars to choose from this ${device}’s calendars.`
     case 'write-only':
-      return `ZenNotes can only add events, which reads nothing. Choose Full Access under Settings, Privacy & Security, Calendars to show this ${device}’s meetings.`
+      return `ZenNotes can only add events, which reads nothing. Choose Full Access under ${settings}, Privacy & Security, Calendars to show this ${device}’s meetings.`
     case 'restricted':
       return `Calendar access is restricted on this ${device}, for example by Screen Time, so its calendars can’t be read.`
     default:
@@ -67,7 +69,7 @@ export function toggledSelection(sources: CalendarSource[], id: string, on: bool
 
 /**
  * Settings → Calendars. Lists every calendar this vault can show: the device's
- * own calendars (on iPhone, once access is allowed) and calendars added by
+ * own calendars (on iPhone and Mac, once access is allowed) and calendars added by
  * their .ics address. Each vault ticks its own; a vault that has never been
  * changed shows them all. ZenNotes only reads calendars and never sends,
  * accepts or changes an invite. A feed's address is write-only here: the host

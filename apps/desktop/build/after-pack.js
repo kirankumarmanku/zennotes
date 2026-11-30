@@ -97,6 +97,16 @@ exports.default = async function afterPack(context) {
       signing,
       selfTest: process.env.ZENNOTES_SHARE_SELFTEST === '1' && !process.env.CI
     })
+    // zotly-calendars in Contents/MacOS: the Mac Calendar app's calendars,
+    // read-only, for meeting notes (src/main/mac-calendars.ts runs it).
+    const { buildMacCalendars } = await import(pathToFileURL(path.resolve(__dirname, '../scripts/build-mac-calendars.mjs')).href)
+    await buildMacCalendars({
+      appPath,
+      arch,
+      appId: context.packager.appInfo.id,
+      version: context.packager.appInfo.version,
+      signing
+    })
   }
   if (platform !== 'linux') return
   await rewriteAsFreshFiles(path.join(context.appOutDir, 'resources', 'arch-extras'))

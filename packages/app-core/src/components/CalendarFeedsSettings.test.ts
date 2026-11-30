@@ -35,4 +35,11 @@ describe('calendar settings', () => {
     expect(deviceAccessText(result('write-only'))).toMatch(/only add events/)
     expect(deviceAccessText(result('restricted'))).toMatch(/restricted/)
   })
+
+  it('points a Mac at System Settings and an iPhone at Settings', () => {
+    const mac: CalendarSourcesResult = { ...result('denied'), device: { access: 'denied', label: 'Mac', error: null } }
+    expect(deviceAccessText(mac)).toMatch(/under System Settings, Privacy & Security, Calendars to choose from this Mac’s calendars/)
+    expect(deviceAccessText(result('denied'))).toMatch(/under Settings, Privacy & Security/)
+    expect(deviceAccessText(result('denied'))).not.toMatch(/System Settings/)
+  })
 })
