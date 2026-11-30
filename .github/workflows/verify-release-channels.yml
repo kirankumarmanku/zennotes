@@ -21,6 +21,12 @@ permissions:
 jobs:
   verify:
     name: Verify all public channels serve the latest release
+    # The channels are the upstream ZenNotes project's (its Homebrew tap, AUR,
+    # website and latest release), and a fork's own packaging/nix stays on the
+    # version it forked from, so the daily run on a fork is red every day with
+    # nothing the fork can publish. Run on schedule only upstream; a manual run
+    # still works anywhere.
+    if: github.repository == 'ZenNotes/zennotes' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
