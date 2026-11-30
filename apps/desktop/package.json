@@ -17,7 +17,7 @@
   "bugs": {
     "url": "https://github.com/ZenNotes/zennotes/issues"
   },
-  "homepage": "https://github.com/ZenNotes/zennotes/releases/latest",
+  "homepage": "https://github.com/kirankumarmanku/zennotes/releases/latest",
   "engines": {
     "node": ">=22.22"
   },

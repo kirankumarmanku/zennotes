@@ -663,7 +663,7 @@ function AppUpdatesCard({ homepage }: { homepage?: string }): JSX.Element {
           )}
           <a
             href={
-              homepage ?? "https://github.com/ZenNotes/zennotes/releases/latest"
+              homepage ?? "https://github.com/kirankumarmanku/zennotes/releases/latest"
             }
             target="_blank"
             rel="noreferrer"

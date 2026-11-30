@@ -540,7 +540,8 @@ const MAIN_WINDOW_TABBING_IDENTIFIER = "zennotes-vault-window";
 const APP_WEBSITE_URL = "https://zennotes.org";
 const APP_DISCORD_URL = "https://discord.gg/W4fWzapKS6";
 const APP_REPOSITORY_URL = "https://github.com/ZenNotes/zennotes";
-const APP_RELEASES_URL = "https://github.com/ZenNotes/zennotes/releases/latest";
+// Kiran's fork: its releases are the Zotly Mac builds this app updates from.
+const APP_RELEASES_URL = "https://github.com/kirankumarmanku/zennotes/releases/latest";
 const APP_ISSUES_URL = "https://github.com/ZenNotes/zennotes/issues";
 const userDataPathOverride = process.env["ZENNOTES_USER_DATA_PATH"]?.trim();
 if (

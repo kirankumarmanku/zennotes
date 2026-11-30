@@ -201,3 +201,15 @@ describe('Mac Calendar app access', () => {
     assert.match(script, /personal-information\.calendars/)
   })
 })
+
+describe('where the Mac app sends people for releases', () => {
+  it('opens the fork\'s releases, the same place the updater reads', () => {
+    assert.equal(pkg.homepage, 'https://github.com/kirankumarmanku/zennotes/releases/latest')
+    assert.deepEqual(zotlyConfig.publish, [{ provider: 'github', owner: 'kirankumarmanku', repo: 'zennotes' }])
+    for (const file of ['apps/desktop/src/main/index.ts', 'packages/app-core/src/lib/commands.ts', 'packages/app-core/src/components/SettingsModal.tsx']) {
+      const source = readFileSync(path.join(root, file), 'utf8')
+      assert.doesNotMatch(source, /ZenNotes\/zennotes\/releases/, file)
+      assert.match(source, /kirankumarmanku\/zennotes\/releases\/latest/, file)
+    }
+  })
+})
