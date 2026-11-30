@@ -1,0 +1,239 @@
+name: Upstream sync
+
+# Kiran's fork: merges the original ZenNotes repository's main into this
+# fork's main once a day, so the Zotly changes keep up with ZenNotes.
+#
+# - Nothing new upstream: nothing happens.
+# - A merge that only clashes on package versions: the merge is finished, the
+#   fork's version is set (below), dependencies install, the app typechecks,
+#   and the merge is pushed to main, and to zotly/s3-sync while that branch
+#   still mirrors main. Never a rebase or a force push.
+# - Any other clash, or a merge that fails to install or typecheck: main is
+#   left alone and a pull request (opened or updated) says what needs doing.
+#
+# Version: upstream's version when upstream is ahead of the fork, otherwise the
+# fork's version with its patch number raised by one (2.95.0 -> 2.95.1). Each
+# merge therefore outranks every build made from the fork before it, so the
+# installed Zotly Mac app's updater offers the next Zotly Mac build.
+# tooling/scripts/upstream-sync.mjs does this and is tested by
+# tooling/scripts/upstream-sync.test.mjs.
+#
+# Token: add a repository secret UPSTREAM_SYNC_TOKEN, a fine-grained personal
+# access token for this repository only with Contents, Workflows and Pull
+# requests set to Read and write (or a classic token with repo and workflow).
+# Without it the run uses GITHUB_TOKEN, which GitHub does not let push a merge
+# that changes anything under .github/workflows (upstream often does), whose
+# pushes start no other workflow (so CI would not run on the merged main), and
+# which may only open pull requests when Settings, Actions, General allows
+# GitHub Actions to create them.
+#
+# Run it now: gh workflow run upstream-sync.yml --repo kirankumarmanku/zennotes
+
+on:
+  schedule:
+    # Daily, 10:23 UTC (2:23 AM Pacific).
+    - cron: "23 10 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: ZenNotes/zennotes
+  UPSTREAM_BRANCH: main
+  FORK_BRANCH: main
+  MIRROR_BRANCH: zotly/s3-sync
+  PR_BRANCH: upstream-sync
+
+jobs:
+  sync:
+    name: Merge upstream main
+    if: github.event.repository.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the fork's main
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.FORK_BRANCH }}
+          fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Merge upstream
+        id: merge
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config merge.conflictStyle merge
+
+          # The helper is copied out first: the merge may change the working tree.
+          sync="$RUNNER_TEMP/upstream-sync.mjs"
+          cp tooling/scripts/upstream-sync.mjs "$sync"
+
+          git remote add upstream "https://github.com/$UPSTREAM_REPO.git"
+          git fetch --no-tags upstream "$UPSTREAM_BRANCH"
+          git fetch --no-tags origin "$MIRROR_BRANCH" || true
+
+          upstream_sha="$(git rev-parse "upstream/$UPSTREAM_BRANCH")"
+          before_sha="$(git rev-parse HEAD)"
+          echo "upstream_sha=$upstream_sha" >> "$GITHUB_OUTPUT"
+          echo "before_sha=$before_sha" >> "$GITHUB_OUTPUT"
+
+          if git merge-base --is-ancestor "$upstream_sha" HEAD; then
+            echo "result=current" >> "$GITHUB_OUTPUT"
+            echo "Already has upstream $UPSTREAM_REPO@${upstream_sha:0:7}." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          read_version() { node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))'; }
+          fork_version="$(git show HEAD:package.json | read_version)"
+          upstream_version="$(git show "$upstream_sha:package.json" | read_version)"
+          new_commits="$(git rev-list --count "HEAD..$upstream_sha")"
+          echo "upstream_version=$upstream_version" >> "$GITHUB_OUTPUT"
+          echo "new_commits=$new_commits" >> "$GITHUB_OUTPUT"
+
+          if ! git merge --no-commit --no-ff "$upstream_sha"; then
+            conflicted="$(git diff --name-only --diff-filter=U)"
+            lock=false
+            others=()
+            while IFS= read -r file; do
+              [ -z "$file" ] && continue
+              if [ "$file" = package-lock.json ]; then lock=true; else others+=("$file"); fi
+            done <<< "$conflicted"
+            if [ "${#others[@]}" -gt 0 ] && ! node "$sync" resolve "${others[@]}"; then
+              git merge --abort
+              {
+                echo "result=conflict"
+                echo "conflicts<<EOF"
+                echo "$conflicted"
+                echo "EOF"
+              } >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "$lock" = true ]; then git checkout --theirs -- package-lock.json; fi
+            git add -- $conflicted
+          fi
+
+          target="$(node "$sync" version "$fork_version" "$upstream_version")"
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          git add -u
+          if [ -n "$(git diff --name-only --diff-filter=U)" ]; then
+            echo "Unmerged files are left; stopping." >&2
+            exit 1
+          fi
+          git commit --no-verify -F - <<EOF
+          Merge upstream ZenNotes $upstream_version into the fork as $target
+
+          Brings in $new_commits commit(s) from $UPSTREAM_REPO $UPSTREAM_BRANCH
+          (${upstream_sha:0:7}). The fork's version is now $target (was $fork_version).
+          EOF
+          {
+            echo "result=merged"
+            echo "target=$target"
+            echo "fork_version=$fork_version"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install and typecheck the merge
+        id: check
+        if: steps.merge.outputs.result == 'merged'
+        run: |
+          set -uo pipefail
+          if npm ci --no-audit --no-fund && npm run typecheck; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Push to main
+        id: push
+        if: steps.merge.outputs.result == 'merged' && steps.check.outputs.ok == 'true'
+        env:
+          BEFORE_SHA: ${{ steps.merge.outputs.before_sha }}
+        run: |
+          set -uo pipefail
+          refs=("HEAD:refs/heads/$FORK_BRANCH")
+          # Keep the mirror in step only while it has nothing main lacks.
+          if git rev-parse -q --verify "refs/remotes/origin/$MIRROR_BRANCH" >/dev/null \
+            && git merge-base --is-ancestor "origin/$MIRROR_BRANCH" "$BEFORE_SHA"; then
+            refs+=("HEAD:refs/heads/$MIRROR_BRANCH")
+          else
+            echo "$MIRROR_BRANCH has commits main lacks, or is missing; left as it is." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if git push --atomic origin "${refs[@]}" 2> push.err; then
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+            echo "Merged upstream ${{ steps.merge.outputs.upstream_version }} and pushed ${refs[*]} as ${{ steps.merge.outputs.target }}." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          cat push.err >&2
+          if grep -qi "workflow" push.err; then
+            # GITHUB_TOKEN may not push changes to .github/workflows.
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+            echo "reason=workflow" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "The push was refused, most likely because main moved during the run; the next run tries again." >&2
+          exit 1
+
+      - name: Open or update a pull request
+        if: >-
+          steps.merge.outputs.result == 'conflict'
+          || (steps.merge.outputs.result == 'merged' && steps.check.outputs.ok != 'true')
+          || steps.push.outputs.pushed == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+          RESULT: ${{ steps.merge.outputs.result }}
+          CHECK_OK: ${{ steps.check.outputs.ok }}
+          PUSH_REASON: ${{ steps.push.outputs.reason }}
+          CONFLICTS: ${{ steps.merge.outputs.conflicts }}
+          UPSTREAM_SHA: ${{ steps.merge.outputs.upstream_sha }}
+          UPSTREAM_VERSION: ${{ steps.merge.outputs.upstream_version }}
+          NEW_COMMITS: ${{ steps.merge.outputs.new_commits }}
+          TARGET: ${{ steps.merge.outputs.target }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY%%/*}"
+          upstream_owner="${UPSTREAM_REPO%%/*}"
+          short="${UPSTREAM_SHA:0:7}"
+
+          # A finished merge goes up on its own branch, so the pull request
+          # carries the fork's version. Upstream's main is the head otherwise.
+          head="$upstream_owner:$UPSTREAM_BRANCH"
+          if [ "$RESULT" = merged ] && git push --force origin "HEAD:refs/heads/$PR_BRANCH"; then
+            head="$owner:$PR_BRANCH"
+          fi
+
+          if [ "$RESULT" = conflict ]; then
+            title="Merge upstream ZenNotes $UPSTREAM_VERSION (conflicts to resolve)"
+            why="Merging upstream main clashes with the fork's changes in:"$'\n\n'"$(printf '%s\n' "$CONFLICTS" | sed '/^$/d; s/^/- `/; s/$/`/')"$'\n\n'"Resolve them on a branch from main, set the version with \`node tooling/scripts/upstream-sync.mjs version <fork version> $UPSTREAM_VERSION\`, run \`npm install --package-lock-only\`, and merge into main. This pull request is marked merged once main contains upstream ${short}."
+          elif [ "$CHECK_OK" != true ]; then
+            title="Merge upstream ZenNotes $UPSTREAM_VERSION (install or typecheck fails)"
+            why="The merge itself is clean (version $TARGET), but \`npm ci\` or \`npm run typecheck\` failed on it, so main was left alone. The run's log says what broke."
+          else
+            title="Merge upstream ZenNotes $UPSTREAM_VERSION"
+            why="The merge is clean and typechecks (version $TARGET), but GitHub refused to push it with the workflow's built-in token because upstream changed files under .github/workflows. Add the UPSTREAM_SYNC_TOKEN secret (see .github/workflows/upstream-sync.yml) and run the workflow again, or merge this pull request."
+          fi
+          body="$why"$'\n\n'"Upstream: $UPSTREAM_REPO@$short, $NEW_COMMITS new commit(s). Run: $RUN_URL"
+
+          existing="$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&base=$FORK_BRANCH&per_page=100" \
+            --jq "[.[] | select(.head.label == \"$head\")][0].number // empty")"
+          if [ -n "$existing" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$existing" -f title="$title" -f body="$body" >/dev/null
+            url="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$existing" --jq .html_url)"
+          else
+            url="$(gh api -X POST "repos/$GITHUB_REPOSITORY/pulls" -f title="$title" -f body="$body" \
+              -f head="$head" -f base="$FORK_BRANCH" --jq .html_url)"
+          fi
+          echo "$title: $url" >> "$GITHUB_STEP_SUMMARY"
