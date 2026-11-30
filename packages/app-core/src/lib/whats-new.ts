@@ -40,6 +40,19 @@ export const CLOUD_ANNOUNCEMENT = {
 
 export const WHATS_NEW: readonly WhatsNewEntry[] = [
   {
+    version: '2.93.1',
+    highlights: [
+      {
+        title: 'Your Mac’s calendars, for each vault',
+        body: 'Settings, Vault, Calendars can now read the Calendar app’s calendars (iCloud, Google, Exchange, On My Mac) once you allow calendar access. Each vault ticks the ones whose meetings it shows, beside calendars added by .ics address. ZenNotes only reads them and never changes an event.'
+      },
+      {
+        title: 'S3 vaults sync on their own',
+        body: 'A vault synced with S3 now syncs when it opens, shortly after you edit, and every minute, with no need to press Sync now.'
+      }
+    ]
+  },
+  {
     version: '2.93.0',
     highlights: [
       {
