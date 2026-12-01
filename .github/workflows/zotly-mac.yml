@@ -137,7 +137,15 @@ jobs:
       - name: Publish the release
         if: startsWith(github.ref, 'refs/tags/zotly-mac-v') || inputs.publish
         env:
-          GH_TOKEN: ${{ github.token }}
+          # The workflow's own token cannot make a new tag on a commit whose
+          # .github/workflows files differ from the last tag (GitHub answers
+          # "403 Resource not accessible by integration"), and every upstream
+          # merge changes them. ZOTLY_RELEASE_TOKEN is a fine-grained token
+          # with Contents and Workflows write on this fork only; see
+          # docs/how-to/zotly-mac-release.md. Without it, a pushed
+          # zotly-mac-v* tag still publishes, because its tag already exists.
+          GH_TOKEN: ${{ secrets.ZOTLY_RELEASE_TOKEN || github.token }}
+          HAS_RELEASE_TOKEN: ${{ secrets.ZOTLY_RELEASE_TOKEN != '' }}
           REF_TAG: ${{ startsWith(github.ref, 'refs/tags/zotly-mac-v') && github.ref_name || '' }}
         run: |
           version="$(node -p "require('./apps/desktop/package.json').version")"
@@ -152,11 +160,16 @@ jobs:
             esac
           done
           if ! gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release create "${tag}" \
+            if ! gh release create "${tag}" \
               --repo "${GITHUB_REPOSITORY}" \
               --target "${GITHUB_SHA}" \
               --title "ZenNotes for Mac (Zotly) ${version} (${build})" \
-              --notes "Signed with Developer ID and notarized. ZenNotes-mac-arm64.dmg is for Apple silicon Macs, ZenNotes-mac-x64.dmg for Intel Macs."
+              --notes "Signed with Developer ID and notarized. ZenNotes-mac-arm64.dmg is for Apple silicon Macs, ZenNotes-mac-x64.dmg for Intel Macs."; then
+              if [ "${HAS_RELEASE_TOKEN}" != "true" ]; then
+                echo "::error::GitHub would not let the workflow token make tag ${tag}, because this commit changes .github/workflows. Add the ZOTLY_RELEASE_TOKEN secret (docs/how-to/zotly-mac-release.md), or push the tag yourself: git tag ${tag} ${GITHUB_SHA} && git push origin ${tag}. The build is kept as the zotly-mac artifact."
+              fi
+              exit 1
+            fi
           fi
           gh release upload "${tag}" zotly-mac/* --repo "${GITHUB_REPOSITORY}" --clobber
           gh release edit "${tag}" --repo "${GITHUB_REPOSITORY}" --latest

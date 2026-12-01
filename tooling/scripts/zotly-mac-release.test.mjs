@@ -213,3 +213,18 @@ describe('where the Mac app sends people for releases', () => {
     }
   })
 })
+
+describe('publishing a Zotly Mac release', () => {
+  const workflow = readFileSync(path.join(root, '.github/workflows/zotly-mac.yml'), 'utf8')
+  const publish = workflow.slice(workflow.indexOf('- name: Publish the release'))
+
+  it('makes the release tag with ZOTLY_RELEASE_TOKEN when there is one', () => {
+    // The workflow token gets 403 making a tag on a commit that changes
+    // .github/workflows, which every upstream merge does.
+    assert.match(publish, /GH_TOKEN: \$\{\{ secrets\.ZOTLY_RELEASE_TOKEN \|\| github\.token \}\}/)
+  })
+
+  it('says how to publish when GitHub refuses the workflow token', () => {
+    assert.match(publish, /::error::.*ZOTLY_RELEASE_TOKEN.*git push origin/)
+  })
+})

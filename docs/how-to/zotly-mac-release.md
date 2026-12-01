@@ -54,7 +54,33 @@ choose **Always Allow**.
    certificate that workflow uses cannot sign a Mac app outside the App Store,
    so the Developer ID one is a secret of its own.
 
-4. Run **Zotly Mac** from the Actions tab. Each run publishes a release on
+4. Add a release token. The workflow's own token cannot make a new
+   release tag on a commit whose `.github/workflows` files differ from the
+   last release's (GitHub answers `403 Resource not accessible by
+   integration`), and every merge from upstream changes them. So the
+   publish step uses a `ZOTLY_RELEASE_TOKEN` secret when there is one:
+
+   - On GitHub, open Settings, Developer settings, Personal access tokens,
+     Fine-grained tokens, and choose Generate new token.
+   - Repository access: Only select repositories, `kirankumarmanku/zennotes`.
+   - Repository permissions: Contents, Read and write; Workflows, Read and
+     write. Nothing else.
+   - Save it as a repository secret (this fork's Settings, Secrets and
+     variables, Actions, New repository secret), or:
+
+     ```bash
+     gh secret set ZOTLY_RELEASE_TOKEN -R kirankumarmanku/zennotes   # prompts: paste the token
+     ```
+
+   Without the secret, publish by pushing the tag yourself, which makes it
+   with your own sign-in; the run it starts builds and publishes under it:
+
+   ```bash
+   git tag zotly-mac-v<version>-<build> origin/main
+   git push origin zotly-mac-v<version>-<build>
+   ```
+
+5. Run **Zotly Mac** from the Actions tab. Each run publishes a release on
    this fork, the way ZotlyApp publishes Zotly on its public releases repo,
    and marks it latest, so these links always download the newest build:
 
