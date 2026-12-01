@@ -193,9 +193,11 @@ export function macCalendarsHelperPath(options: {
 }): string | null {
   if (options.platform !== 'darwin') return null
   const exists = options.exists ?? existsSync
+  // Only ever a Mac path, so join it the Mac way whatever runs this (tests run
+  // on Windows too, where path.join would turn the slashes round).
   const override = options.packaged ? undefined : options.env.ZOTLY_MAC_CALENDARS_HELPER
-  const candidate = override && path.isAbsolute(override)
+  const candidate = override && path.posix.isAbsolute(override)
     ? override
-    : path.join(path.dirname(options.execPath), MAC_CALENDARS_HELPER)
+    : path.posix.join(path.posix.dirname(options.execPath), MAC_CALENDARS_HELPER)
   return exists(candidate) ? candidate : null
 }

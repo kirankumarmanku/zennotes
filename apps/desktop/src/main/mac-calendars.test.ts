@@ -181,7 +181,8 @@ describe('finding the helper', () => {
       .toBe(`/x/Electron.app/Contents/MacOS/${MAC_CALENDARS_HELPER}`)
   })
 
-  it('runs a real executable with the command and stdin', async () => {
+  // A shell script can't be run as an executable on Windows.
+  it.skipIf(process.platform === 'win32')('runs a real executable with the command and stdin', async () => {
     const dir = await tempDir()
     const script = path.join(dir, 'helper.sh')
     await writeFile(script, '#!/bin/sh\nread -r line\nprintf \'{"command":"%s","input":%s}\\n\' "$1" "$line"\n')
