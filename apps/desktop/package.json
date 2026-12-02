@@ -1,7 +1,7 @@
 {
   "name": "@zennotes/desktop",
   "productName": "ZenNotes",
-  "version": "2.95.1",
+  "version": "2.96.0",
   "description": "ZenNotes desktop shell",
   "private": true,
   "main": "./out/main/index.js",
@@ -57,6 +57,7 @@
     "@xyflow/react": "^12.11.2",
     "@zennotes/app-core": "*",
     "@zennotes/bridge-contract": "*",
+    "@zennotes/cloud-node": "*",
     "@zennotes/shared-domain": "*",
     "chokidar": "^6.0.0",
     "codemirror": "^6.0.1",

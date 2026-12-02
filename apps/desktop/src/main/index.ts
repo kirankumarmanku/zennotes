@@ -247,12 +247,13 @@ import {
   helperRunner,
   macCalendarsHelperPath,
 } from "./mac-calendars";
-import { CloudAuthManager, resolveCloudBaseUrl } from "./cloud-auth";
+import { CloudAuthManager, resolveCloudBaseUrl } from "@zennotes/cloud-node/cloud-auth";
 import { shouldForceGnomeLibsecret } from "./linux-password-store";
-import { CloudAuthLoopbackServer } from "./cloud-auth-loopback";
-import type { DesktopPublishAssetFiles } from "./cloud-publish-assets";
-import { createCloudSyncClient } from "./cloud-sync-client";
-import { DesktopCloudSyncService } from "./cloud-sync-service";
+import { CloudAuthLoopbackServer } from "@zennotes/cloud-node/cloud-auth-loopback";
+import type { DesktopPublishAssetFiles } from "@zennotes/cloud-node/cloud-publish-assets";
+import { createCloudSyncClient } from "@zennotes/cloud-node/cloud-sync-client";
+import { DesktopCloudSyncService } from "@zennotes/cloud-node/cloud-sync-service";
+import { refuseCommandLineFolder } from "./cloud-other-host";
 import { RemoteMirrorSyncService } from "./remote-mirror/service";
 import { remoteMirrorAttachmentOfflineMessage } from "@zennotes/shared-domain/remote-mirror-copy";
 import type {
@@ -328,6 +329,19 @@ import {
   type ServerTokenPaths,
   type ServerTokenTarget,
 } from "./mcp-server-token";
+import {
+  exportAgentSkills,
+  getAgentSkillsStatuses,
+  installAgentSkills,
+  refreshInstalledAgentSkills,
+  uninstallAgentSkills,
+  type AgentSkillsContext,
+} from "./agent-skills";
+import { AGENT_SKILLS_BUNDLE } from "./agent-skills-bundle";
+import {
+  isAgentSkillsClientId,
+  type AgentSkillsClientId,
+} from "@shared/agent-skills-clients";
 import { normalizeBaseUrl } from "./remote/connection";
 import {
   getCliInstallStatus,
@@ -627,6 +641,9 @@ function getCloudSyncService(): DesktopCloudSyncService {
     createClient: (baseUrl, token, options) =>
       createCloudSyncClient(baseUrl, token, fetch, options),
     withWindowSync: (root, run) => cloudSyncWindowBarrier.run(root, run),
+    // The sync service applies settings in one case, a settings conflict
+    // answered with the Cloud's copy, and it goes through the vault layer.
+    setVaultSettings,
     accountKeyStore: (account) => cloudAccountKeyStore(account.base_url, account.user.email),
   });
   return cloudSyncService;
@@ -709,6 +726,20 @@ function requireLocalCloudVaultRoot(): string {
     );
   }
   return vault.root;
+}
+
+/**
+ * The vault's folder, for everything that makes this app a sync client of
+ * it: linking, syncing, and whatever writes into the folder or sends what is
+ * in it (settling a waiting file, restoring a backup, encrypting the vault).
+ * The command line client may already be the folder's sync client on this
+ * computer, and a folder has room for one. Reading, and unlinking, which is
+ * the way out, stay open.
+ */
+async function requireUncontestedCloudVaultRoot(): Promise<string> {
+  const root = requireLocalCloudVaultRoot();
+  await refuseCommandLineFolder(root);
+  return root;
 }
 
 /**
@@ -3413,7 +3444,30 @@ function serverTokenPaths(): ServerTokenPaths {
   };
 }
 
-/** The server Settings → MCP → Server token is about: the persisted
+/** What Settings → Connectors → Agent skills works from: this machine's home
+ *  and environment, the skills this build carries, and the app's record of
+ *  the copies it installed. */
+function agentSkillsContext(): AgentSkillsContext {
+  return {
+    homeDir: app.getPath("home"),
+    env: process.env,
+    receiptsPath: path.join(
+      app.getPath("userData"),
+      "agent-skills",
+      "installed.json",
+    ),
+    bundle: AGENT_SKILLS_BUNDLE,
+  };
+}
+
+/** The renderer names an agent and nothing else. An id the list does not
+ *  hold is refused before any path is built from it. */
+function requireAgentSkillsClient(id: unknown): AgentSkillsClientId {
+  if (!isAgentSkillsClientId(id)) throw new Error("Unknown agent.");
+  return id;
+}
+
+/** The server Settings → Connectors → Server token is about: the persisted
  *  workspace, because that is what both MCP servers read to follow the app,
  *  picked the same way (the configured profile, else one with the same URL),
  *  with the token the app connects to it with. */
@@ -4518,7 +4572,7 @@ function registerIpc(): void {
   });
   // Two engines on one folder would each read the other's writes as edits.
   const requireCloudLinkableRoot = async (): Promise<string> => {
-    const root = requireLocalCloudVaultRoot();
+    const root = await requireUncontestedCloudVaultRoot();
     if (await getS3SyncService().isConfigured(root)) {
       throw new Error("This vault syncs with S3. Disconnect S3 sync before linking it to ZenNotes Cloud.");
     }
@@ -4563,8 +4617,8 @@ function registerIpc(): void {
   handle(IPC.CLOUD_ENCRYPTION_LOCK, () =>
     getCloudSyncService().lockEncryption(),
   );
-  handle(IPC.CLOUD_VAULT_ENCRYPT, () =>
-    getCloudSyncService().encryptLinkedVault(requireLocalCloudVaultRoot()),
+  handle(IPC.CLOUD_VAULT_ENCRYPT, async () =>
+    getCloudSyncService().encryptLinkedVault(await requireUncontestedCloudVaultRoot()),
   );
   handle(IPC.CLOUD_VAULT_LINK_DELETE, () =>
     getCloudSyncService().unlink(requireLocalCloudVaultRoot()),
@@ -4585,7 +4639,7 @@ function registerIpc(): void {
         notifyMirrorWindows(mirror, { remote: false });
       }
     }
-    return await getCloudSyncService().sync(requireLocalCloudVaultRoot());
+    return await getCloudSyncService().sync(await requireUncontestedCloudVaultRoot());
   });
   handle(IPC.CLOUD_VAULT_HAS_CHANGES, () => {
     const mirror = mirrorCloudProfile();
@@ -4610,11 +4664,11 @@ function registerIpc(): void {
   );
   handle(
     IPC.CLOUD_VAULT_BOOTSTRAP_CONFLICT_RESOLVE,
-    (_event, resolution: CloudSyncBootstrapConflictResolution) => {
+    async (_event, resolution: CloudSyncBootstrapConflictResolution) => {
       const mirror = mirrorCloudProfile();
       if (mirror) return getRemoteMirrorService().resolveBootstrapConflict(mirror, resolution);
       return getCloudSyncService().resolveBootstrapConflict(
-        requireLocalCloudVaultRoot(),
+        await requireUncontestedCloudVaultRoot(),
         resolution,
       );
     },
@@ -4661,11 +4715,11 @@ function registerIpc(): void {
   );
   handle(
     IPC.CLOUD_VAULT_CONFLICT_RESOLVE,
-    (_event, resolution: CloudSyncPendingConflictResolution) => {
+    async (_event, resolution: CloudSyncPendingConflictResolution) => {
       const mirror = mirrorCloudProfile();
       if (mirror) return getRemoteMirrorService().resolveConflict(mirror, resolution);
       return getCloudSyncService().resolveConflict(
-        requireLocalCloudVaultRoot(),
+        await requireUncontestedCloudVaultRoot(),
         resolution,
       );
     },
@@ -4677,12 +4731,12 @@ function registerIpc(): void {
   });
   handle(
     IPC.CLOUD_VAULT_SETTINGS_CONFLICT_RESOLVE,
-    (_event, choice: CloudSyncSettingsChoice) => {
+    async (_event, choice: CloudSyncSettingsChoice) => {
       const settled = choice === "cloud" ? "cloud" : "local";
       const mirror = mirrorCloudProfile();
       if (mirror) return getRemoteMirrorService().resolveSettingsConflict(mirror, settled);
       return getCloudSyncService().resolveSettingsConflict(
-        requireLocalCloudVaultRoot(),
+        await requireUncontestedCloudVaultRoot(),
         settled,
       );
     },
@@ -4742,14 +4796,14 @@ function registerIpc(): void {
   handle(IPC.CLOUD_BACKUP_DELETE, (_event, backupId: string) =>
     getCloudSyncService().deleteBackup(requireLocalCloudVaultRoot(), backupId),
   );
-  handle(IPC.CLOUD_BACKUP_RESTORE, (_event, backupId: string) =>
-    getCloudSyncService().restoreBackup(requireLocalCloudVaultRoot(), backupId),
+  handle(IPC.CLOUD_BACKUP_RESTORE, async (_event, backupId: string) =>
+    getCloudSyncService().restoreBackup(await requireUncontestedCloudVaultRoot(), backupId),
   );
   handle(
     IPC.CLOUD_BACKUP_NOTE_RESTORE,
-    (_event, backupId: string, snapshotItemId: number) =>
+    async (_event, backupId: string, snapshotItemId: number) =>
       getCloudSyncService().restoreBackupNote(
-        requireLocalCloudVaultRoot(),
+        await requireUncontestedCloudVaultRoot(),
         backupId,
         snapshotItemId,
       ),
@@ -6618,6 +6672,41 @@ function registerIpc(): void {
       await removeServerToken(await serverTokenTarget(), serverTokenPaths()),
   );
   handle(
+    IPC.AGENT_SKILLS_STATUS,
+    async () => await getAgentSkillsStatuses(agentSkillsContext()),
+  );
+  handle(
+    IPC.AGENT_SKILLS_INSTALL,
+    async (_e, id: unknown) =>
+      await installAgentSkills(
+        requireAgentSkillsClient(id),
+        agentSkillsContext(),
+      ),
+  );
+  handle(
+    IPC.AGENT_SKILLS_UNINSTALL,
+    async (_e, id: unknown) =>
+      await uninstallAgentSkills(
+        requireAgentSkillsClient(id),
+        agentSkillsContext(),
+      ),
+  );
+  // Save a copy: the folder comes from the system picker, in this process.
+  // The renderer never names where the skills are written.
+  handle(IPC.AGENT_SKILLS_EXPORT, async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const options: Electron.OpenDialogOptions = {
+      title: "Choose the agent’s skills folder",
+      properties: ["openDirectory", "createDirectory"],
+      buttonLabel: "Save Skills Here",
+    };
+    const result = win
+      ? await dialog.showOpenDialog(win, options)
+      : await dialog.showOpenDialog(options);
+    if (result.canceled || result.filePaths.length === 0) return null;
+    return await exportAgentSkills(result.filePaths[0], AGENT_SKILLS_BUNDLE);
+  });
+  handle(
     IPC.MCP_GET_INSTRUCTIONS,
     async (): Promise<McpInstructionsPayload> => {
       const custom = await readCustomInstructions();
@@ -7655,6 +7744,10 @@ app.whenReady().then(async () => {
   void flushPendingFloatingNoteRequests();
   scheduleBackgroundAppUpdateCheck();
   scheduleCliUpdateChecks();
+  // An app update may carry newer agent skills: bring the copies this app
+  // installed up to them. Copies somebody edited, and copies the app never
+  // wrote, are left as they are. It never throws and nothing waits on it.
+  void refreshInstalledAgentSkills(agentSkillsContext());
 
   try {
     const { keepRunningInTray: trayOn } = await loadConfig();

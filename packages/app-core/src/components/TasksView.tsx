@@ -3,15 +3,25 @@ import { isTasksViewActive, useStore, type KanbanCardSort, type TasksListOrder, 
 import {
   filterTasksForDisplay,
   inferDailyTaskDueDates,
+  isCalendarTask,
   toIsoDateLocal,
   type VaultTask
 } from '@shared/tasks'
 import { buildDailyNoteDateByPath } from '../lib/vault-layout'
-import { computeTasksRender, filterTasks, isOverdue, noteTagsByPath } from '../lib/tasks-filter'
+import {
+  TASK_FILTER_HINT,
+  TASK_FILTER_WIDTH_VAR,
+  computeTasksRender,
+  filterTasks,
+  isNarrowingFilter,
+  isOverdue,
+  noteTagsByPath,
+  taskFilterBoxWidth
+} from '../lib/tasks-filter'
 import { forwardTaskWithPicker } from '../lib/forward-task'
 import { TasksRow } from './TasksRow'
 import { TasksCalendar } from './TasksCalendar'
-import { TasksKanban, parseWipLimitInput, type KanbanControl } from './TasksKanban'
+import { TasksKanban, parseWipLimitInput, type BoardCount, type KanbanControl } from './TasksKanban'
 import { TasksKeysButton, TasksViewOptions, tasksToolbarOwnsKey } from './TasksToolbar'
 import { laneFieldLabel, parseLanesArg } from '../lib/kanban-lanes'
 import { kanbanColumnColorLabel, parseKanbanColumnColor } from '../lib/kanban-column-colors'
@@ -139,6 +149,12 @@ export function TasksView(): JSX.Element {
   // options and card-order persistence must keep seeing every task).
   // A file task also matches the tags written in its note's body (#1008).
   const noteTags = useMemo(() => noteTagsByPath(notes), [notes])
+  // "Today" is computed once per render from the clock: stable enough for a
+  // single view session. If the user leaves the view past midnight and comes
+  // back, reopening the view is sufficient to refresh the anchor. The filter
+  // reads it too (`where: due:today`), so every sub-view counts from one day.
+  const today = useMemo(() => new Date(), [])
+  const todayIso = useMemo(() => toIsoDateLocal(today), [today])
   // Empty tasks (a template's bare `- [ ]`) leave the list and the calendar
   // here (#1026). The board gets every task and hides them itself, off its
   // visible columns only, so its saved card arrangement keeps them.
@@ -151,12 +167,13 @@ export function TasksView(): JSX.Element {
   // What the list and the calendar left out, under the same filter as what
   // they show (both list every task, the calendar its undated ones apart).
   const hiddenEmpty = useMemo(
-    () => (hideEmptyTasks ? filterTasks(tasks.filter(isEmptyTask), filter, noteTags).length : 0),
-    [tasks, hideEmptyTasks, filter, noteTags]
+    () =>
+      hideEmptyTasks ? filterTasks(tasks.filter(isEmptyTask), filter, noteTags, today).length : 0,
+    [tasks, hideEmptyTasks, filter, noteTags, today]
   )
   const filteredTasks = useMemo(
-    () => filterTasks(shownTasks, filter, noteTags),
-    [shownTasks, filter, noteTags]
+    () => filterTasks(shownTasks, filter, noteTags, today),
+    [shownTasks, filter, noteTags, today]
   )
   // The board's handle for `:wip` and `:color`, which need the column under
   // its cursor.
@@ -167,6 +184,21 @@ export function TasksView(): JSX.Element {
   const setTasksListOrder = useStore((s) => s.setTasksListOrder)
   const viewMode = useStore((s) => s.tasksViewMode)
   const setViewMode = useStore((s) => s.setTasksViewMode)
+  // The header's count says what the view on screen shows. The three views do
+  // not show the same tasks: the calendar leaves out finished and cancelled
+  // ones, and the board has no column for a forwarded or cancelled task and
+  // folds subtasks into their cards. One count for all three read "1 of 23"
+  // over a board with no card on it.
+  const [boardCount, setBoardCount] = useState<BoardCount | null>(null)
+  const viewCount = useMemo((): BoardCount => {
+    if (viewMode === 'calendar') {
+      const onCalendar = (task: VaultTask): boolean => isCalendarTask(task, todayIso)
+      return { shown: filteredTasks.filter(onCalendar).length, total: shownTasks.filter(onCalendar).length }
+    }
+    // Until the board has reported (its first render), count as the list does.
+    if (viewMode === 'kanban' && boardCount) return boardCount
+    return { shown: filteredTasks.length, total: shownTasks.length }
+  }, [viewMode, filteredTasks, shownTasks, todayIso, boardCount])
   // With daily notes on, the calendar's `a` adds a task to the selected day
   // (its key sheet's "add to day"), so New task leaves `a` to it there.
   const calendarAddsToDay = viewMode === 'calendar' && vaultSettings.dailyNotes.enabled
@@ -186,6 +218,9 @@ export function TasksView(): JSX.Element {
     done: true,
     cancelled: true
   })
+  // The groups whose fold the user set with their own click. A filter opens a
+  // folded group that holds matches, unless it is one of these.
+  const [chosenFolds, setChosenFolds] = useState<ReadonlySet<GroupKey>>(() => new Set())
 
   // Keep a just-toggled task in its pre-toggle group for TASK_LINGER_MS so it
   // doesn't vanish into (collapsed) Done before you can undo. `groupChecked` is
@@ -276,16 +311,10 @@ export function TasksView(): JSX.Element {
   // would plan against tasks the first is about to change.
   const bulkBusyRef = useRef(false)
 
-  // "Today" is computed once per render from the clock — stable enough for a
-  // single view session. If the user leaves the view past midnight and comes
-  // back, reopening the view is sufficient to refresh the anchor.
-  const today = useMemo(() => new Date(), [])
-  const todayIso = useMemo(() => toIsoDateLocal(today), [today])
-
   const render = useMemo(() => {
     const linger = lingerRef.current
     if (linger.size === 0) {
-      return computeTasksRender(shownTasks, filter, today, collapsed, listOrder, noteTags)
+      return computeTasksRender(shownTasks, filter, today, collapsed, listOrder, noteTags, chosenFolds)
     }
     // Group lingering tasks by their PRE-toggle checked state so a just-checked
     // task stays in its current group instead of jumping straight to Done.
@@ -293,7 +322,7 @@ export function TasksView(): JSX.Element {
       const l = linger.get(taskKeys.get(t.id) ?? t.id)
       return l ? { ...t, checked: l.groupChecked } : t
     })
-    const r = computeTasksRender(source, filter, today, collapsed, listOrder, noteTags)
+    const r = computeTasksRender(source, filter, today, collapsed, listOrder, noteTags, chosenFolds)
     // Render the real task so the checkbox reflects the actual (new) state while
     // the row lingers in place.
     const byId = new Map(shownTasks.map((t) => [t.id, t]))
@@ -302,7 +331,11 @@ export function TasksView(): JSX.Element {
     )
     return { ...r, rows }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shownTasks, filter, today, collapsed, lingerVersion, listOrder, noteTags, taskKeys])
+  }, [shownTasks, filter, today, collapsed, chosenFolds, lingerVersion, listOrder, noteTags, taskKeys])
+  // What a header click turns around is the fold on screen, which under a
+  // filter is not always the stored one.
+  const foldsRef = useRef(render.folds)
+  foldsRef.current = render.folds
 
   // Index-into-rows map for just the 'task' rows (what the cursor navigates).
   const taskRowIndices = useMemo(() => {
@@ -773,7 +806,9 @@ export function TasksView(): JSX.Element {
   )
 
   const toggleGroup = useCallback((g: GroupKey) => {
-    setCollapsed((prev) => ({ ...prev, [g]: !prev[g] }))
+    const folded = foldsRef.current[g]
+    setChosenFolds((prev) => (prev.has(g) ? prev : new Set(prev).add(g)))
+    setCollapsed((prev) => ({ ...prev, [g]: !folded }))
   }, [])
 
   const runExCommand = useCallback(
@@ -1420,10 +1455,11 @@ export function TasksView(): JSX.Element {
       >
         <CheckSquareIcon width={18} height={18} className="shrink-0" />
         <h1 className="shrink-0 text-sm font-semibold">Tasks</h1>
-        <span className="ml-2 shrink-0 whitespace-nowrap rounded bg-paper-300/60 px-1.5 py-0.5 text-xs text-current/60">
-          {filter.trim()
-            ? `${filteredTasks.length} of ${shownTasks.length}`
-            : `${shownTasks.length} total`}
+        <span
+          data-tasks-count
+          className="ml-2 shrink-0 whitespace-nowrap rounded bg-paper-300/60 px-1.5 py-0.5 text-xs text-current/60"
+        >
+          {filter.trim() ? `${viewCount.shown} of ${viewCount.total}` : `${viewCount.total} total`}
         </span>
         {loading && <span className="shrink-0 text-xs text-current/50">scanning…</span>}
 
@@ -1458,6 +1494,14 @@ export function TasksView(): JSX.Element {
             ref={filterRef}
             type="text"
             placeholder={vimMode ? 'Filter…  /  to focus' : 'Filter…'}
+            title={TASK_FILTER_HINT}
+            // A filter is terms (where: is:open, #tag), not a sentence: a
+            // phone keyboard must not capitalize or correct them. Found on
+            // the iPhone candidate, where the box read "Where:".
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            autoComplete="off"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
             onKeyDown={(e) => {
@@ -1472,7 +1516,13 @@ export function TasksView(): JSX.Element {
                 e.currentTarget.blur()
               }
             }}
-            className="w-56 min-w-24 shrink rounded-md border border-paper-300/60 bg-paper-200/60 px-2 py-1 text-xs outline-none focus:border-paper-400/70"
+            // As wide as what it holds, between 14rem and 30rem. It still
+            // gives up its width first on a narrow pane (shrink, max-w-full).
+            // The width is a variable that a class reads, not an inline
+            // width: the phone shells size this box with a rule of their
+            // own, which an inline width would beat (see taskFilterBoxWidth).
+            style={{ [TASK_FILTER_WIDTH_VAR]: taskFilterBoxWidth(filter) } as React.CSSProperties}
+            className="w-[var(--tasks-filter-width)] min-w-24 max-w-full shrink rounded-md border border-paper-300/60 bg-paper-200/60 px-2 py-1 text-xs outline-none focus:border-paper-400/70"
           />
           <button
             type="button"
@@ -1651,7 +1701,12 @@ export function TasksView(): JSX.Element {
 
       {viewMode === 'list' && (
         <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-          {render.rows.length === 0 && !loading && (
+          {render.rows.length === 0 && !loading && isNarrowingFilter(filter) && (
+            <div data-tasks-no-match className="px-6 py-10 text-center text-sm text-current/50">
+              No tasks match this filter.
+            </div>
+          )}
+          {render.rows.length === 0 && !loading && !isNarrowingFilter(filter) && (
             <div className="px-6 py-10 text-center text-sm text-current/50">
               No tasks found. Add <code className="rounded bg-paper-300/60 px-1">- [ ] …</code> lines in any note to see them here.
             </div>
@@ -1659,7 +1714,7 @@ export function TasksView(): JSX.Element {
           {render.rows.map((row, idx) => {
             if (row.kind === 'header') {
               const key = row.group
-              const isCollapsed = collapsed[key]
+              const isCollapsed = render.folds[key]
               return (
                 <div key={`hdr-${key}`} className="mt-3 first:mt-1">
                   <button
@@ -1721,6 +1776,7 @@ export function TasksView(): JSX.Element {
 
       {viewMode === 'calendar' && (
         <TasksCalendar
+          filtering={isNarrowingFilter(filter)}
           tasks={filteredTasks}
           today={today}
           onOpenTask={(task) => void openTaskAt(task)}
@@ -1745,6 +1801,7 @@ export function TasksView(): JSX.Element {
           onOpenTask={(task) => void openTaskAt(task)}
           onToggleTask={(task) => void toggleTaskFromList(task)}
           controlRef={kanbanControlRef}
+          onCountChange={setBoardCount}
         />
       )}
 

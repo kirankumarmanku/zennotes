@@ -1,11 +1,17 @@
 import { describe, it, expect } from 'vitest'
 import { parseTaskFile, type VaultTask, type VaultTaskGroups } from '@shared/tasks'
 import {
+  FILTER_OPENS_UP_TO,
   applyFileOrder,
   applyPriorityOrder,
   computeTasksRender,
   filterTasks,
-  noteTagsByPath
+  flattenRows,
+  foldsUnderFilter,
+  isNarrowingFilter,
+  noteTagsByPath,
+  type TaskGroupFolds,
+  type TaskGroupKey
 } from './tasks-filter'
 
 function task(sourcePath: string, taskIndex: number, overrides?: Partial<VaultTask>): VaultTask {
@@ -143,6 +149,182 @@ describe('filterTasks: tags in a file task\'s body (#1008)', () => {
     }
     const render = computeTasksRender([fileTask, checkbox], '#errands', new Date(), collapsed, 'note', tags)
     expect(render.filtered).toEqual([fileTask])
+  })
+})
+
+describe('filterTasks: where: terms', () => {
+  // The grammar itself is the shared table in @shared/task-where; these cover
+  // what filterTasks adds around it.
+  const today = new Date(2026, 11, 1, 9)
+  const email = task('launch.md', 0, { content: 'Write the email', tags: ['proj/test'], due: '2026-12-01' })
+  const venue = task('launch.md', 1, { content: 'Book the venue', tags: ['proj/test'], inProgress: true })
+  const badges = task('launch.md', 2, { content: 'Order badges', tags: ['proj/test'], checked: true })
+  const plumber = task('home.md', 0, { content: 'Call the plumber', tags: ['home'] })
+  const all = [email, venue, badges, plumber]
+
+  it('reads a filter saved in the zn TUI instead of searching for its text', () => {
+    // The report: this chip came over from the terminal in config.toml and
+    // showed "0 of 117", because no task contains the query as a substring.
+    expect(filterTasks(all, 'where: #proj/test is:open', null, today)).toEqual([email, venue])
+    expect(filterTasks(all, 'Where: #Proj/Test IS:open', null, today)).toEqual([email, venue])
+  })
+
+  it('narrows nothing for a bare prefix, as a blank query does', () => {
+    expect(filterTasks(all, 'where:', null, today)).toBe(all)
+    expect(filterTasks(all, ' where:  ', null, today)).toBe(all)
+  })
+
+  it('leaves a query that only mentions the word a substring', () => {
+    const note = task('a.md', 0, { content: 'Somewhere: the old lease' })
+    expect(filterTasks([note, plumber], 'somewhere: the')).toEqual([note])
+    expect(filterTasks([note, plumber], 'is:open')).toEqual([])
+  })
+
+  it('counts due:today from the day it is given', () => {
+    expect(filterTasks(all, 'where: due:today', null, today)).toEqual([email])
+    expect(filterTasks(all, 'where: due:today', null, new Date(2026, 11, 2, 9))).toEqual([])
+    expect(filterTasks(all, 'where: due:overdue', null, new Date(2026, 11, 2, 9))).toEqual([email])
+  })
+
+  it('hands the list render its own today', () => {
+    const collapsed = {
+      today: false,
+      upcoming: false,
+      undated: false,
+      waiting: false,
+      forwarded: false,
+      done: false,
+      cancelled: false
+    }
+    const render = computeTasksRender(all, 'where: due:today', today, collapsed)
+    expect(render.filtered).toEqual([email])
+    expect(render.groups.today).toEqual([email])
+  })
+
+  describe('a file task\'s body tags (#1008)', () => {
+    const body = ['---', 'title: Renew the passport', 'status: open', 'tags: [task]', '---', '', 'First. #errands', ''].join('\n')
+    const fileTask = parseTaskFile(body, {
+      path: 'inbox/Renew the passport.md',
+      title: 'Renew the passport',
+      folder: 'inbox'
+    })!
+    const tags = noteTagsByPath([
+      { path: 'inbox/Renew the passport.md', tags: ['task', 'errands'] },
+      { path: 'inbox/Week.md', tags: ['errands'] }
+    ])
+    const checkbox = task('inbox/Week.md', 0, { content: 'water the plants' })
+
+    it('are what a tag term reads, so adding is:open to #errands keeps the note', () => {
+      expect(filterTasks([fileTask, checkbox], '#errands', tags)).toEqual([fileTask])
+      expect(filterTasks([fileTask, checkbox], 'where: #errands is:open', tags)).toEqual([fileTask])
+      expect(filterTasks([fileTask, checkbox], 'where: tag:errands', tags)).toEqual([fileTask])
+      expect(filterTasks([fileTask, checkbox], 'where: -#errands', tags)).toEqual([checkbox])
+    })
+
+    it('leave out the task marker', () => {
+      expect(filterTasks([fileTask], 'where: #task', tags)).toEqual([])
+    })
+
+    it('stay out of it without the note tags', () => {
+      expect(filterTasks([fileTask], 'where: #errands')).toEqual([])
+    })
+  })
+})
+
+describe('the list under a filter', () => {
+  // How the Tasks list starts: the three groups that are usually noise are folded.
+  const asItStarts: TaskGroupFolds = {
+    today: false,
+    upcoming: false,
+    undated: false,
+    waiting: false,
+    forwarded: true,
+    done: true,
+    cancelled: true
+  }
+  const nobody = new Set<TaskGroupKey>()
+  const today = new Date(2026, 11, 1)
+  const open = task('Launch.md', 0, { content: 'Write the plan', tags: ['proj'] })
+  const other = task('Launch.md', 1, { content: 'Book the room' })
+  const finished = task('Launch.md', 2, { content: 'Set up staging', tags: ['proj'], checked: true })
+  const all = [open, other, finished]
+  const shown = (render: { rows: { kind: string; task?: VaultTask }[] }): string[] =>
+    render.rows.filter((row) => row.kind === 'task').map((row) => row.task!.content)
+
+  it('tells a filter that narrows from an empty box and from a bare where:', () => {
+    expect(isNarrowingFilter('')).toBe(false)
+    expect(isNarrowingFilter('   ')).toBe(false)
+    // Someone about to type a term: nothing is narrowed yet, so nothing moves.
+    expect(isNarrowingFilter('where:')).toBe(false)
+    expect(isNarrowingFilter('where:   ')).toBe(false)
+    expect(isNarrowingFilter('where: is:open')).toBe(true)
+    expect(isNarrowingFilter('#proj')).toBe(true)
+  })
+
+  it('shows a match that sits in a folded group, where it read "2 of 3" over one row', () => {
+    const unfiltered = computeTasksRender(all, '', today, asItStarts, 'note', null, nobody)
+    // Unfiltered, Done is folded as always: a header and no rows.
+    expect(shown(unfiltered)).toEqual(['Write the plan', 'Book the room'])
+    expect(unfiltered.folds.done).toBe(true)
+
+    const filtered = computeTasksRender(all, '#proj', today, asItStarts, 'note', null, nobody)
+    expect(filtered.filtered).toHaveLength(2)
+    // Both matches are on screen, the finished one included.
+    expect(shown(filtered)).toEqual(['Write the plan', 'Set up staging'])
+    expect(filtered.folds.done).toBe(false)
+    // The stored folds are not touched: clear the filter and Done is folded again.
+    expect(asItStarts.done).toBe(true)
+  })
+
+  it('leaves a group as the user set it, filter or no filter', () => {
+    const groupsOf = computeTasksRender(all, '#proj', today, asItStarts, 'note', null, nobody).groups
+    // Folded by their own click while filtering: it stays folded.
+    const chose = new Set<TaskGroupKey>(['done'])
+    expect(foldsUnderFilter(asItStarts, chose, groupsOf, '#proj').done).toBe(true)
+    expect(shown(computeTasksRender(all, '#proj', today, asItStarts, 'note', null, chose))).toEqual([
+      'Write the plan'
+    ])
+    // Opened by their own click: open with no filter too, which is the stored fold.
+    const opened = { ...asItStarts, done: false }
+    expect(foldsUnderFilter(opened, chose, groupsOf, '').done).toBe(false)
+    // A caller that names no chosen groups (the Home view) gets the folds as they are.
+    expect(computeTasksRender(all, '#proj', today, asItStarts).folds).toBe(asItStarts)
+  })
+
+  it('opens nothing for a bare where:, for a group with no match, or for one too large to draw', () => {
+    const groupsOf = computeTasksRender(all, '', today, asItStarts).groups
+    expect(foldsUnderFilter(asItStarts, nobody, groupsOf, 'where:')).toBe(asItStarts)
+    // Cancelled holds nothing: it stays folded, and has no header anyway.
+    expect(foldsUnderFilter(asItStarts, nobody, groupsOf, 'plan').cancelled).toBe(true)
+
+    const many = Array.from({ length: FILTER_OPENS_UP_TO + 1 }, (_, index) =>
+      task('Archive.md', index, { content: `old ${index}`, checked: true })
+    )
+    const crowded = computeTasksRender(many, 'old', today, asItStarts, 'note', null, nobody)
+    // Every row the list shows is drawn: thousands of finished tasks stay behind their header.
+    expect(crowded.folds.done).toBe(true)
+    expect(shown(crowded)).toEqual([])
+    expect(crowded.rows).toEqual([{ kind: 'header', group: 'done', count: FILTER_OPENS_UP_TO + 1 }])
+    const justFits = computeTasksRender(many.slice(1), 'old', today, asItStarts, 'note', null, nobody)
+    expect(justFits.folds.done).toBe(false)
+    expect(shown(justFits)).toHaveLength(FILTER_OPENS_UP_TO)
+  })
+
+  it('keeps the empty Today header unfiltered, and drops it under a filter', () => {
+    const empty = groups([])
+    const open0 = { ...asItStarts, forwarded: false, done: false, cancelled: false }
+    // Unfiltered, Today is the place the day's tasks will appear, even at 0.
+    expect(flattenRows(empty, open0)).toEqual([{ kind: 'header', group: 'today', count: 0, overdueCount: 0 }])
+    // Under a filter it is a header over nothing.
+    expect(flattenRows(empty, open0, true)).toEqual([])
+
+    const undatedOnly = computeTasksRender([other], 'room', today, asItStarts, 'note', null, nobody)
+    expect(undatedOnly.rows.map((row) => row.group)).toEqual(['undated', 'undated'])
+    const nothing = computeTasksRender(all, 'no such task', today, asItStarts, 'note', null, nobody)
+    expect(nothing.rows).toEqual([])
+    // A bare where: narrows nothing, so the list is as it is unfiltered.
+    const bare = computeTasksRender([other], 'where:', today, asItStarts, 'note', null, nobody)
+    expect(bare.rows.map((row) => row.group)).toEqual(['today', 'undated', 'undated'])
   })
 })
 

@@ -436,7 +436,8 @@ export interface CloudAccountUser {
 export interface CloudAccountDevice {
   id: string;
   name: string;
-  platform: "desktop" | "ios" | "android";
+  /** `cli` is a command line device: it syncs and does nothing else. */
+  platform: "desktop" | "ios" | "android" | "cli";
   app_version?: string | null;
 }
 
@@ -752,6 +753,15 @@ export interface CloudSyncSettingsConflict {
 
 export type CloudSyncSettingsChoice = "local" | "cloud";
 
+/**
+ * A change made on a device that may only read. It stays on that device:
+ * nothing such a device does is sent to Cloud.
+ */
+export interface CloudSyncLocalOnlyChange {
+  path: string;
+  change: "added" | "changed" | "moved" | "deleted";
+}
+
 export interface CloudSyncRunSummary {
   cursor: number;
   pulled: number;
@@ -765,6 +775,8 @@ export interface CloudSyncRunSummary {
   legacy_conflict_copies?: Array<{ path: string; original_path: string }>;
   /** Present on clients that set refused paths aside (v2.80 and later). */
   refused_paths?: CloudSyncRefusedPath[];
+  /** Present on a read-only host: what changed there and was not sent. */
+  local_only?: CloudSyncLocalOnlyChange[];
 }
 /** Desktop-wide sync handshake. Drafts must be durable before a run starts. */
 export type CloudSyncWindowEvent =

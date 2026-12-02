@@ -1,7 +1,7 @@
 {
   "name": "zennotes-monorepo",
   "private": true,
-  "version": "2.95.1",
+  "version": "2.96.0",
   "description": "ZenNotes monorepo for desktop, web, and self-hosted server builds",
   "packageManager": "npm@10.9.2",
   "engines": {
@@ -42,6 +42,8 @@
     "test:web-artifact": "node --test tooling/scripts/pack-web-artifact.test.mjs",
     "check:contract-fixtures": "node tooling/scripts/sync-contract-fixtures.mjs",
     "sync:contract-fixtures": "node tooling/scripts/sync-contract-fixtures.mjs --write",
+    "skills:build": "node tooling/scripts/build-agent-skills.mjs",
+    "skills:eval": "node tooling/scripts/agent-skills-eval.mjs",
     "build": "turbo run build",
     "build:prod": "npm run typecheck && npm run test:run && npm run build",
     "perf:bench": "node tooling/scripts/perf-large-vault.mjs",
@@ -61,6 +63,8 @@
     "test:app-core-package": "node tooling/scripts/test-app-core-package.mjs",
     "test:app-core-browser": "node tooling/scripts/test-app-core-browser.mjs",
     "pack:share-viewer": "node tooling/scripts/pack-share-viewer.mjs",
+    "pack:zn-cloud": "node tooling/scripts/pack-zn-cloud.mjs",
+    "test:zn-cloud-package": "node --test tooling/scripts/pack-zn-cloud.test.mjs",
     "server:binary": "node tooling/scripts/server-binary.mjs",
     "terminal:stage": "node tooling/scripts/terminal-artifact.mjs",
     "test:terminal": "node --test tooling/scripts/terminal-artifact.test.mjs tooling/scripts/terminal-launcher.test.mjs"

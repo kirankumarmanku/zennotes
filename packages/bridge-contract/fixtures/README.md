@@ -69,6 +69,16 @@ And `list_assets` lists every non-note file in zn but only the attachments
 folders in the desktop's engine, so the fixture checks only that hidden assets
 stay out.
 
+`mcp-instructions.md` is what an MCP client is told when it connects, which is
+the same whichever program answers: the desktop's bundled server or the Go
+`zn mcp`. Unlike the other fixtures it is not written by hand. The words live in
+`apps/desktop/src/mcp/instructions.ts`, and the fixture is that text followed by
+one newline. `apps/desktop/src/mcp/instructions-contract.test.ts` fails when the
+two differ (run it once with `UPDATE_CONTRACT_FIXTURES=1` to write the fixture
+again), and ZenNotes/tui holds its own text to the vendored copy in
+`internal/mcp/instructions_contract_test.go`. A change to the instructions is
+therefore finished only when zn carries it too.
+
 After changing a fixture, run `npm run sync:contract-fixtures -- <znserver checkout>`
 (or set `ZENNOTES_SERVER_DIR`) and `npm run sync:contract-fixtures -- --tui <tui
 checkout>` (or set `ZENNOTES_TUI_DIR`), then the TypeScript and Go checks in
@@ -76,3 +86,19 @@ every repository; `npm run check:contract-fixtures` with the same arguments
 compares without writing. Fixture artifact publication is still pending. Do not
 silently rewrite expected results to match a divergent implementation; identify
 the intended behavior first.
+
+`trash-origins.cases.json` is where a note in the trash came from, so Restore
+puts it back there (2.96.0; found on the Android candidate walk, where a note
+trashed from the Archive came back in the notes area). The record is
+`.zennotes/trash-origins.json`, `{"version": 1, "origins": {<trash path>:
+"archive" | "quick"}}`: no entry means the notes area. Its sections cover reading
+(lenient: anything unreadable is an empty record), writing (sorted keys, two-space
+indent, a final newline), recording a move to the trash (one from the notes area
+clears a stale entry at its path), restoring, forgetting a note deleted for
+good or a folder emptied, and following every other move (`move`: a rename or
+Move inside the trash keeps the origin, folders included; Move into the trash
+records one; Move or Archive out of it forgets it). Five programs run it: TypeScript through
+`shared-domain/src/trash-origins.test.ts` (with the desktop app, its command line
+and MCP copy, and the shared vault code each tested on disk against the same
+record), the Go server in `internal/vault`, and ZenNotes/tui in `internal/vault`.
+The record never syncs: `shouldSyncVaultPath` refuses it.
