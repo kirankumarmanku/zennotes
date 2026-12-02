@@ -32,6 +32,8 @@ import { isTypstPreamblePath, resolveTypstPreambleFolder } from "../lib/typst-pr
 import { focusEditorNormalMode } from "../lib/editor-focus";
 import type { AssetMeta, FolderColorId, FolderEntry, FolderIconId, NoteFolder, NoteMeta } from "@shared/ipc";
 import type { NoteSortOrder } from "../store";
+import { goHome } from "../navigation";
+import { findLeaf } from "../lib/pane-layout";
 import { isArchiveTabPath } from "@shared/archive";
 import { DENSITY, densityFromTweaks } from "@shared/overrides";
 import { isTrashTabPath } from "@shared/trash";
@@ -63,6 +65,7 @@ import {
   TrashIcon,
   WorkflowIcon,
   AtlasIcon,
+  HomeIcon,
 } from "./icons";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { ResizeHandle } from "./ResizeHandle";
@@ -509,6 +512,11 @@ export function Sidebar(): JSX.Element {
   const openQuickNotesView = useStore((s) => s.openQuickNotesView);
   const quickNotesViewActive = useStore(isQuickNotesViewActive);
   const openMeetingsView = useStore((s) => s.openMeetingsView);
+  // Home shows in a pane with no tab picked; the header's Home button reads lit
+  // while it does.
+  const homeShowing = useStore(
+    (s) => findLeaf(s.paneLayout, s.activePaneId)?.activeTab === null,
+  );
   const meetingsViewActive = useStore(isMeetingsViewActive);
   const openHelpView = useStore((s) => s.openHelpView);
   const helpViewActive = useStore(isHelpViewActive);
@@ -3272,6 +3280,13 @@ export function Sidebar(): JSX.Element {
           </div>
         )}
         <div className="flex items-center gap-0.5">
+          <IconBtn
+            title="Home"
+            onClick={() => goHome()}
+            active={homeShowing}
+          >
+            <HomeIcon />
+          </IconBtn>
           <IconBtn
             title="Create… (note, drawing, folder, database)"
             onClick={(e) => {

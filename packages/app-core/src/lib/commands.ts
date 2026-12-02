@@ -29,6 +29,7 @@ import { runSidebarNotePlan, sidebarCommandPlan } from './sidebar-note-actions'
 import { openContextGallery } from './folder-gallery-open'
 import { newContextKanban } from './kanban-create'
 import { findLeaf } from './pane-layout'
+import { goHome } from '../navigation'
 import { getTabStepTarget, stepActiveTab } from './buffer-navigation'
 import { requestPaneMode } from './pane-mode'
 import { resolveQuickNoteTitle } from './quick-note-title'
@@ -1703,6 +1704,13 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
       category: 'Go',
       keywords: 'quick scratch',
       run: () => getState().openQuickNotesView()
+    },
+    {
+      id: 'nav.home',
+      title: 'Go to Home',
+      category: 'Go',
+      keywords: 'home today start dashboard day tasks meetings',
+      run: () => goHome()
     },
     {
       id: 'nav.meetings',

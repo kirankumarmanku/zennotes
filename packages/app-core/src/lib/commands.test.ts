@@ -83,6 +83,23 @@ describe('the Go commands', () => {
     expect(useStore.getState().selectedPath).toBe(note.path)
   })
 
+  it('nav.home shows Home and keeps the note open in its tab', async () => {
+    const { buildCommands, useStore } = await loadCommands()
+    arrange(useStore)
+    const leaf = { kind: 'leaf', id: 'pane-1', tabs: [note.path], pinnedTabs: [], activeTab: note.path }
+    useStore.setState({ paneLayout: leaf, activePaneId: 'pane-1' } as never)
+    const home = buildCommands().find((c) => c.id === 'nav.home')!
+    expect(home.title).toBe('Go to Home')
+    await home.run()
+    const state = useStore.getState() as unknown as {
+      paneLayout: { activeTab: string | null; tabs: string[] }
+      selectedPath: string | null
+    }
+    expect(state.paneLayout.activeTab).toBeNull()
+    expect(state.paneLayout.tabs).toEqual([note.path])
+    expect(state.selectedPath).toBeNull()
+  })
+
   it('nav.folder.inbox opens the row in the sidebar and keeps the open note', async () => {
     const { buildCommands, useStore } = await loadCommands()
     arrange(useStore)

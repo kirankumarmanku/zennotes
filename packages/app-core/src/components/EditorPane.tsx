@@ -119,6 +119,7 @@ import {
 import { tags as t } from '@lezer/highlight'
 import { autocompletion } from '@codemirror/autocomplete'
 import { MIN_RIGHT_PANEL_WIDTH, noteDiskRevision, useStore } from '../store'
+import { goHome } from '../navigation'
 import type { LineNumberMode, NoteCoverPlacement } from '../store'
 import type { PaneEdge, PaneLeaf } from '../lib/pane-layout'
 import { findLeaf, inferPaneDropEdge } from '../lib/pane-layout'
@@ -289,6 +290,7 @@ import {
   ArchiveIcon,
   ArrowLeftIcon,
   ArrowRightIcon,
+  HomeIcon,
   ArrowUpRightIcon,
   CalendarIcon,
   TimelineIcon,
@@ -4785,6 +4787,17 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
               tooltipAlign="left"
             >
               <ArrowRightIcon width={16} height={16} />
+            </IconBtn>
+            <IconBtn
+              title="Home"
+              onClick={() => {
+                setActivePane(paneId)
+                goHome()
+              }}
+              active={activeTab === null}
+              tooltipAlign="left"
+            >
+              <HomeIcon width={16} height={16} />
             </IconBtn>
           </div>
           <div

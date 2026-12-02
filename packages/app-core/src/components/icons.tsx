@@ -247,6 +247,14 @@ export const ArrowRightIcon = (p: IconProps): JSX.Element => (
   </I>
 )
 
+/** Home: the view of today (the day's note, tasks and meetings). */
+export const HomeIcon = (p: IconProps): JSX.Element => (
+  <I {...p}>
+    <path d="M3 10.5 12 3l9 7.5" />
+    <path d="M5 9v11a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9" />
+  </I>
+)
+
 export const CalendarIcon = (p: IconProps): JSX.Element => (
   <I {...p}>
     <rect x="3" y="5" width="18" height="16" rx="2" />
