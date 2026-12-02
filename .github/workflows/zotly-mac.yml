@@ -49,8 +49,35 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A run started from the Actions tab makes its zotly-mac-v* tag with
+  # ZOTLY_RELEASE_TOKEN, and a tag pushed with a personal token starts this
+  # workflow again. That second run would build the same commit for an hour
+  # and replace the release's files with new ones, so a Mac halfway through
+  # downloading the update gets a file whose checksum no longer matches.
+  # Skip a tag whose release already has its update feed.
+  check:
+    name: Check the tag's release
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.release.outputs.build }}
+    steps:
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/zotly-mac-v') }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          build=true
+          if [ "${IS_TAG}" = "true" ] && gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx 'latest-mac.yml'; then
+            echo "Release ${TAG} is already published, so this tag push builds nothing."
+            build=false
+          fi
+          echo "build=${build}" >> "${GITHUB_OUTPUT}"
+
   build:
     name: Sign and notarize
+    needs: check
+    if: needs.check.outputs.build == 'true'
     runs-on: macos-latest
     timeout-minutes: 90
     env:

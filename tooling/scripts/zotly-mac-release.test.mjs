@@ -228,3 +228,13 @@ describe('publishing a Zotly Mac release', () => {
     assert.match(publish, /::error::.*ZOTLY_RELEASE_TOKEN.*git push origin/)
   })
 })
+
+describe('a tag pushed by the release itself', () => {
+  const workflow = readFileSync(path.join(root, '.github/workflows/zotly-mac.yml'), 'utf8')
+
+  it('builds nothing when the tag already has a published update feed', () => {
+    // Otherwise the second run replaces the release's files mid-download.
+    assert.match(workflow, /needs: check\n\s+if: needs\.check\.outputs\.build == 'true'/)
+    assert.match(workflow, /grep -qx 'latest-mac\.yml'/)
+  })
+})
