@@ -17,7 +17,7 @@ import {
   type S3SyncVaultFiles,
   type S3SyncVaultRef
 } from '@zennotes/shared-domain/s3-sync-host-service'
-import { createDesktopCloudSyncCoordinator, DesktopCloudSyncStateStore } from '../cloud-sync-filesystem'
+import { createDesktopCloudSyncCoordinator, DesktopCloudSyncStateStore } from '@zennotes/cloud-node/cloud-sync-filesystem'
 
 export type { S3SyncConnection, S3SyncSecrets }
 export { S3SyncInputError } from '@zennotes/shared-domain/s3-sync-host-service'
