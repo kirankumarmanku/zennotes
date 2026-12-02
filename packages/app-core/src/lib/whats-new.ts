@@ -40,6 +40,15 @@ export const CLOUD_ANNOUNCEMENT = {
 
 export const WHATS_NEW: readonly WhatsNewEntry[] = [
   {
+    version: '2.95.1',
+    highlights: [
+      {
+        title: 'Option+Space opens a quick note',
+        body: 'On the Mac, Option+Space now opens Quick capture from any app, even when ZenNotes is in the background. If another app already uses Option+Space, ZenNotes says so and you can pick another shortcut in Settings, Quick capture. A shortcut you picked there yourself stays as it is.'
+      }
+    ]
+  },
+  {
     version: '2.95.0',
     highlights: [
       {

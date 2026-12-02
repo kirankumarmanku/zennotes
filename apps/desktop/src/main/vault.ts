@@ -322,6 +322,9 @@ export interface PersistedConfig {
   /** Electron accelerator string for the system-wide quick capture hotkey.
    *  Empty string disables the global shortcut. */
   quickCaptureHotkey: string
+  /** True once the shortcut was picked in Settings. Until then Zotly on the
+   *  Mac moves the upstream default to Option+Space (quick-capture-hotkey.ts). */
+  quickCaptureHotkeyChosen?: boolean
   /** When true, the quick-capture window stays pinned on top of all windows
    *  and does not auto-hide when it loses focus. */
   quickCapturePinned: boolean
@@ -336,6 +339,8 @@ export interface PersistedConfig {
   keepRunningInTray: boolean
 }
 
+// What a config without the key reads as. On the Mac, startup moves it to
+// Option+Space unless it was picked in Settings (see quick-capture-hotkey.ts).
 export const DEFAULT_QUICK_CAPTURE_HOTKEY = 'CommandOrControl+Shift+Space'
 
 const DEFAULT_CONFIG: PersistedConfig = {
@@ -481,6 +486,7 @@ function normalizePersistedConfig(value: unknown): PersistedConfig {
     typeof candidate.quickCaptureHotkey === 'string'
       ? candidate.quickCaptureHotkey.trim()
       : DEFAULT_QUICK_CAPTURE_HOTKEY
+  const quickCaptureHotkeyChosen = candidate.quickCaptureHotkeyChosen === true
   const quickCapturePinned = candidate.quickCapturePinned === true
   const cliAutoUpdate = candidate.cliAutoUpdate !== false
   const keepRunningInTray = candidate.keepRunningInTray === true
@@ -500,6 +506,7 @@ function normalizePersistedConfig(value: unknown): PersistedConfig {
     windowState: normalizeWindowState(candidate.windowState),
     zoomFactor,
     quickCaptureHotkey,
+    ...(quickCaptureHotkeyChosen ? { quickCaptureHotkeyChosen } : {}),
     quickCapturePinned,
     cliAutoUpdate,
     keepRunningInTray

@@ -366,6 +366,10 @@ import {
 import { shouldQuitWithOnlyQuickCaptureLeft } from "./last-window";
 import { quickCaptureBoundsOnDisplay } from "./quick-capture-placement";
 import {
+  hotkeyTakenMessage,
+  resolveQuickCaptureHotkey,
+} from "./quick-capture-hotkey";
+import {
   checkForAppUpdates,
   describeInstall,
   downloadAppUpdate,
@@ -6514,10 +6518,18 @@ function registerIpc(): void {
     const trimmed = typeof hotkey === "string" ? hotkey.trim() : "";
     const result = registerQuickCaptureHotkey(trimmed);
     if (result.ok) {
-      await updateConfig((cfg) => ({ ...cfg, quickCaptureHotkey: trimmed }));
+      await updateConfig((cfg) => ({
+        ...cfg,
+        quickCaptureHotkey: trimmed,
+        quickCaptureHotkeyChosen: true,
+      }));
     }
     return { ok: result.ok, hotkey: trimmed, error: result.error };
   });
+
+  // Why the saved shortcut isn't bound right now (another app holds it),
+  // or null when it works or is disabled. Settings shows it under the row.
+  handle(IPC.APP_GET_QUICK_CAPTURE_HOTKEY_PROBLEM, () => quickCaptureHotkeyProblem);
 
   handle(IPC.APP_GET_KEEP_RUNNING_IN_TRAY, () => keepRunningInTray);
 
@@ -6869,6 +6881,8 @@ function openFloatingNoteWindow(relPath: string): void {
 let quickCaptureWindow: BrowserWindow | null = null;
 let quickCaptureQuitting = false;
 let registeredQuickCaptureHotkey: string | null = null;
+/** Why the saved shortcut failed to bind at the last try, else null. */
+let quickCaptureHotkeyProblem: string | null = null;
 /** When true, the quick-capture window stays pinned on top and does not
  *  auto-hide on blur. Mirrors PersistedConfig.quickCapturePinned. */
 let quickCapturePinned = false;
@@ -7031,6 +7045,15 @@ function registerQuickCaptureHotkey(hotkey: string): {
   ok: boolean;
   error?: string;
 } {
+  const result = bindQuickCaptureHotkey(hotkey);
+  quickCaptureHotkeyProblem = result.ok ? null : (result.error ?? null);
+  return result;
+}
+
+function bindQuickCaptureHotkey(hotkey: string): {
+  ok: boolean;
+  error?: string;
+} {
   unregisterQuickCaptureHotkey();
   const trimmed = hotkey.trim();
   if (!trimmed) return { ok: true };
@@ -7039,17 +7062,8 @@ function registerQuickCaptureHotkey(hotkey: string): {
       console.info(`[zen:quick-capture] hotkey pressed: ${trimmed}`);
       void toggleQuickCaptureWindow();
     });
-    if (!ok) {
-      return {
-        ok: false,
-        error: `Failed to register quick capture hotkey: ${trimmed}`,
-      };
-    }
-    if (!globalShortcut.isRegistered(trimmed)) {
-      return {
-        ok: false,
-        error: `Quick capture hotkey was not registered by the system: ${trimmed}`,
-      };
+    if (!ok || !globalShortcut.isRegistered(trimmed)) {
+      return { ok: false, error: hotkeyTakenMessage(trimmed, process.platform) };
     }
     registeredQuickCaptureHotkey = trimmed;
     console.info(`[zen:quick-capture] registered hotkey: ${trimmed}`);
@@ -7656,9 +7670,32 @@ app.whenReady().then(async () => {
     // is a clean no-op. Falling back to the default on falsey re-registered
     // the shortcut on every launch, which on Wayland invoked the
     // global-shortcuts portal and popped GNOME's shortcut dialog. (#615)
-    const desired = cfg.quickCaptureHotkey;
+    const desired = resolveQuickCaptureHotkey(
+      cfg.quickCaptureHotkey,
+      cfg.quickCaptureHotkeyChosen === true,
+      process.platform,
+    );
+    // Zotly on the Mac: a shortcut nobody picked moves to Option+Space, and
+    // is saved so Settings shows what is bound.
+    if (desired !== cfg.quickCaptureHotkey) {
+      await updateConfig((next) => ({ ...next, quickCaptureHotkey: desired }));
+    }
     const result = registerQuickCaptureHotkey(desired);
-    if (!result.ok) console.warn(result.error ?? `Failed to bind ${desired}`);
+    if (!result.ok) {
+      console.warn(result.error ?? `Failed to bind ${desired}`);
+      // Say so once per launch: otherwise the shortcut just does nothing.
+      showClipNotification(
+        result.error ?? `Couldn't set up the Quick capture shortcut ${desired}.`,
+        () => {
+          const target = BrowserWindow.getFocusedWindow() ?? mainWindow;
+          if (target && !target.isDestroyed()) {
+            target.show();
+            target.focus();
+            target.webContents.send(IPC.APP_OPEN_SETTINGS);
+          }
+        },
+      );
+    }
   } catch (err) {
     console.warn("Quick capture hotkey registration failed", err);
   }

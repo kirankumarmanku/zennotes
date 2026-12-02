@@ -229,6 +229,7 @@ export const IPC = {
   APP_PLATFORM: 'app:platform',
   APP_GET_QUICK_CAPTURE_HOTKEY: 'app:get-quick-capture-hotkey',
   APP_SET_QUICK_CAPTURE_HOTKEY: 'app:set-quick-capture-hotkey',
+  APP_GET_QUICK_CAPTURE_HOTKEY_PROBLEM: 'app:get-quick-capture-hotkey-problem',
   APP_GET_QUICK_CAPTURE_PINNED: 'app:get-quick-capture-pinned',
   APP_SET_QUICK_CAPTURE_PINNED: 'app:set-quick-capture-pinned',
   APP_GET_KEEP_RUNNING_IN_TRAY: 'app:get-keep-running-in-tray',

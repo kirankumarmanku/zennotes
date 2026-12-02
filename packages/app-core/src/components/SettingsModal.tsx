@@ -7884,7 +7884,12 @@ function DateNotePatternResetRow({
   );
 }
 
-const DEFAULT_QUICK_CAPTURE_HOTKEY = "CommandOrControl+Shift+Space";
+// Zotly opens Quick capture with Option+Space on the Mac; elsewhere the
+// upstream default stays (Alt+Space is the window menu on Windows). Keep in
+// step with apps/desktop/src/main/quick-capture-hotkey.ts.
+function defaultQuickCaptureHotkey(): string {
+  return isMacPlatform() ? "Alt+Space" : "CommandOrControl+Shift+Space";
+}
 
 function toElectronAccelerator(binding: string): string {
   return binding
@@ -7923,6 +7928,14 @@ function QuickCaptureHotkeyRow({
 
   useEffect(() => {
     void window.zen.getQuickCaptureHotkey().then((next) => setCurrent(next));
+    // The saved shortcut may be held by another app since launch; say so
+    // here rather than leave the shortcut silently doing nothing.
+    void window.zen
+      .getQuickCaptureHotkeyProblem?.()
+      .then((problem) => {
+        if (problem) setError(problem);
+      })
+      .catch(() => {});
   }, []);
 
   // Capture the next chord while recording. We swallow the keystroke
@@ -8040,8 +8053,8 @@ function QuickCaptureHotkeyRow({
               </button>
               <button
                 type="button"
-                disabled={current === DEFAULT_QUICK_CAPTURE_HOTKEY || saving}
-                onClick={() => void apply(DEFAULT_QUICK_CAPTURE_HOTKEY)}
+                disabled={current === defaultQuickCaptureHotkey() || saving}
+                onClick={() => void apply(defaultQuickCaptureHotkey())}
                 className="rounded-xl border border-paper-300/70 bg-paper-100/80 px-3 py-1.5 text-sm text-ink-900 hover:border-paper-300 disabled:opacity-50"
               >
                 Reset

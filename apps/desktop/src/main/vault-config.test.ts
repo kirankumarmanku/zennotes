@@ -331,3 +331,27 @@ describe('remote workspace profiles from the live connection (#870)', () => {
     expect(cfg.remoteWorkspaceProfileId).toBe('quick-connect')
   })
 })
+
+describe('Quick capture shortcut picked in Settings', () => {
+  it('is remembered, so the Mac default never replaces it', async () => {
+    await updateConfig((cfg) => ({
+      ...cfg,
+      quickCaptureHotkey: 'CommandOrControl+Shift+Space',
+      quickCaptureHotkeyChosen: true
+    }))
+    const cfg = await loadConfig()
+    expect(cfg.quickCaptureHotkey).toBe('CommandOrControl+Shift+Space')
+    expect(cfg.quickCaptureHotkeyChosen).toBe(true)
+  })
+
+  it('reads as not picked in a config from before the flag', async () => {
+    await writeFile(
+      configFile(),
+      JSON.stringify({ quickCaptureHotkey: 'CommandOrControl+Shift+Space' }),
+      'utf8'
+    )
+    const cfg = await loadConfig()
+    expect(cfg.quickCaptureHotkey).toBe('CommandOrControl+Shift+Space')
+    expect(cfg.quickCaptureHotkeyChosen).toBeUndefined()
+  })
+})
