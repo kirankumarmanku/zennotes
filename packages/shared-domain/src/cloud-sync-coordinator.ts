@@ -1243,21 +1243,28 @@ export class CloudSyncCoordinator {
     const base = conflict.base.content
     const local = conflict.local.content
     const cloud = conflict.cloud.content
+    // Both devices made this file before either saw the other's (today's
+    // daily note, started on the phone and on the computer). There is no
+    // version they share, so only the case where one side simply goes on
+    // from where the other ends merges: that one already holds every line.
+    const createdOnBoth =
+      conflict.base.path === null && conflict.base.revision === null && !base
     if (
       !this.repository.replaceConflictFile ||
       conflict.local.path === null ||
       conflict.local.path !== conflict.cloud.path ||
-      base?.encoding !== 'utf8' ||
+      (!createdOnBoth && base?.encoding !== 'utf8') ||
       local?.encoding !== 'utf8' ||
       cloud?.encoding !== 'utf8'
     ) {
       return false
     }
 
-    const baseText = inlineText(base)
     const localText = inlineText(local)
     const cloudText = inlineText(cloud)
-    if (baseText === null || localText === null || cloudText === null) return false
+    if (localText === null || cloudText === null) return false
+    const baseText = createdOnBoth ? sharedLineStart(localText, cloudText) : inlineText(base)
+    if (baseText === null) return false
 
     const merge = mergeCloudSyncText(baseText, localText, cloudText)
     if (merge.status !== 'clean') return false
@@ -2107,6 +2114,21 @@ function snapshotContent(content: CloudSyncContent): CloudSyncContent {
  * both of which describe bytes they do not carry. */
 function hasInlineData(content: CloudSyncContent): boolean {
   return content.data.length > 0 || content.byte_length === 0
+}
+
+/**
+ * The shorter text when the longer one begins with all of it, at a line
+ * boundary, else null. Used as the shared version of a file both devices
+ * created: the longer side then only adds lines, so the merge keeps it whole.
+ */
+export function sharedLineStart(a: string, b: string): string | null {
+  const [shorter, longer] = a.length <= b.length ? [a, b] : [b, a]
+  if (!longer.startsWith(shorter)) return null
+  if (shorter === '' || shorter === longer) return shorter
+  if (shorter.endsWith('\n') || longer[shorter.length] === '\n' || longer[shorter.length] === '\r') {
+    return shorter
+  }
+  return null
 }
 
 function inlineText(content: CloudSyncContent | null | undefined): string | null {

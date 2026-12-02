@@ -45,6 +45,10 @@ export const WHATS_NEW: readonly WhatsNewEntry[] = [
       {
         title: 'Option+Space opens a quick note',
         body: 'On the Mac, Option+Space now opens Quick capture from any app, even when ZenNotes is in the background. If another app already uses Option+Space, ZenNotes says so and you can pick another shortcut in Settings, Quick capture. A shortcut you picked there yourself stays as it is.'
+      },
+      {
+        title: 'Today’s note keeps what both devices added',
+        body: 'When the phone and the computer each start the same note before syncing, such as today’s daily note, and one of them only added lines, S3 sync now keeps the longer one on both instead of holding the note for a choice in Settings.'
       }
     ]
   },

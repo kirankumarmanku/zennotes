@@ -199,4 +199,68 @@ describe('S3SyncService', () => {
     expect(await readFile(path.join(a.root, 'Plan (this computer).md'), 'utf8')).toBe('from B\n')
     expect((await b.service.status(b.root)).conflicts).toEqual([])
   })
+
+  it('carries a task added to the daily note on one device to the other', async () => {
+    const store = createMemoryS3ObjectStore()
+    const mac = await device(store)
+    const day = path.join('inbox', 'Daily Notes', '2026-12-02.md')
+    await mkdir(path.join(mac.root, 'inbox', 'Daily Notes'), { recursive: true })
+    await writeFile(path.join(mac.root, day), '# 2026-12-02\n\n## Tasks\n')
+    await mac.service.save(mac.root, input)
+
+    const phone = await device(store)
+    await phone.service.save(phone.root, input)
+    expect(await readFile(path.join(phone.root, day), 'utf8')).toBe('# 2026-12-02\n\n## Tasks\n')
+
+    for (const task of ['call the bank', 'buy milk', 'book flights']) {
+      const body = await readFile(path.join(phone.root, day), 'utf8')
+      await writeFile(path.join(phone.root, day), `${body}- [ ] ${task}\n`)
+      await phone.service.sync(phone.root)
+    }
+    const pulled = await mac.service.sync(mac.root)
+    expect(pulled).toMatchObject({ conflicts: 0 })
+    expect(await readFile(path.join(mac.root, day), 'utf8')).toBe(
+      '# 2026-12-02\n\n## Tasks\n- [ ] call the bank\n- [ ] buy milk\n- [ ] book flights\n'
+    )
+  })
+
+  it('keeps the tasks when both devices started the same daily note', async () => {
+    const store = createMemoryS3ObjectStore()
+    const mac = await device(store)
+    await mkdir(path.join(mac.root, 'inbox'), { recursive: true })
+    await mac.service.save(mac.root, input)
+    const phone = await device(store)
+    await phone.service.save(phone.root, input)
+    const day = path.join('inbox', 'Daily Notes', '2026-12-02.md')
+    for (const root of [mac.root, phone.root]) {
+      await mkdir(path.join(root, 'inbox', 'Daily Notes'), { recursive: true })
+    }
+    await writeFile(path.join(mac.root, day), '# 2026-12-02\n')
+    await writeFile(path.join(phone.root, day), '# 2026-12-02\n- [ ] buy milk\n')
+
+    await mac.service.sync(mac.root)
+    expect(await phone.service.sync(phone.root)).toMatchObject({ conflicts: 0 })
+    await mac.service.sync(mac.root)
+
+    expect(await readFile(path.join(mac.root, day), 'utf8')).toBe('# 2026-12-02\n- [ ] buy milk\n')
+    expect(await readFile(path.join(phone.root, day), 'utf8')).toBe('# 2026-12-02\n- [ ] buy milk\n')
+    expect((await mac.service.status(mac.root)).conflicts).toEqual([])
+    expect((await phone.service.status(phone.root)).conflicts).toEqual([])
+  })
+
+  it('still asks when both devices started the same note with different words', async () => {
+    const store = createMemoryS3ObjectStore()
+    const mac = await device(store)
+    await mkdir(path.join(mac.root, 'inbox'), { recursive: true })
+    await mac.service.save(mac.root, input)
+    const phone = await device(store)
+    await phone.service.save(phone.root, input)
+    await mkdir(path.join(phone.root, 'inbox'), { recursive: true })
+    await writeFile(path.join(mac.root, 'inbox', 'plan.md'), 'from the computer\n')
+    await writeFile(path.join(phone.root, 'inbox', 'plan.md'), 'from the phone\n')
+
+    await mac.service.sync(mac.root)
+    expect(await phone.service.sync(phone.root)).toMatchObject({ conflicts: 1 })
+    expect(await readFile(path.join(phone.root, 'inbox', 'plan.md'), 'utf8')).toBe('from the phone\n')
+  })
 })
