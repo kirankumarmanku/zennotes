@@ -1208,7 +1208,9 @@ export class CloudSyncCoordinator {
         (conflict.paused_paths?.length ?? 0) > 0 ||
         cloud.path === null ||
         cloud.path !== conflict.local.path ||
-        cloud.path !== conflict.base.path ||
+        // A note both devices created has no shared version (no base path).
+        (cloud.path !== conflict.base.path &&
+          !(conflict.base.path === null && conflict.base.revision === null)) ||
         cloud.kind !== 'text' ||
         !cloud.content ||
         !tracked ||
