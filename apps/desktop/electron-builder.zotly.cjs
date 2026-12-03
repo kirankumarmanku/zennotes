@@ -25,6 +25,11 @@ module.exports = {
   appId: process.env.ZOTLY_MAC_APP_ID || 'com.kirankumarmanku.zennotes',
   // CFBundleVersion: the release script passes the commit count, as ZotlyApp's does.
   ...(process.env.ZOTLY_BUILD_NUMBER ? { buildVersion: String(process.env.ZOTLY_BUILD_NUMBER) } : {}),
+  // The app's version: the release script passes major.minor.<build number>,
+  // so each build is newer than the last and the in-app updater offers it.
+  ...(process.env.ZOTLY_VERSION
+    ? { extraMetadata: { ...(base.extraMetadata || {}), version: String(process.env.ZOTLY_VERSION) } }
+    : {}),
   publish: [{ provider: 'github', owner, repo }],
   mac: {
     ...base.mac,

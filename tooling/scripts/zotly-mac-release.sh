@@ -14,6 +14,9 @@
 #   ASC_KEY_P8      the .p8 path, if it lives somewhere else
 #   ZOTLY_ARCH      arm64 (default on Apple silicon), x64, or both
 #   ZOTLY_BUILD_NUMBER  CFBundleVersion; defaults to the commit count
+#   ZOTLY_VERSION   the app's version; defaults to package.json's major.minor with the build
+#                   number as the patch (tooling/scripts/zotly-mac-version.mjs), so every build
+#                   is higher than the last and the in-app updater offers it
 #   ZOTLY_UNSIGNED=1    ad-hoc signed bundle only: no certificate, no notarization
 #
 # In GitHub Actions (.github/workflows/zotly-mac.yml) the certificate comes from CSC_LINK and
@@ -98,7 +101,9 @@ else
 	export REQUIRE_MAC_SIGNING=true
 fi
 
-VERSION="$(node -p "require('$DESKTOP/package.json').version")"
+PACKAGE_VERSION="$(node -p "require('$DESKTOP/package.json').version")"
+export ZOTLY_VERSION="$(node "$ROOT/tooling/scripts/zotly-mac-version.mjs" "$PACKAGE_VERSION" "$BUILD_NUMBER")"
+VERSION="$ZOTLY_VERSION"
 echo "==> ZenNotes $VERSION (build $BUILD_NUMBER) for ${ARCH_FLAGS[*]}"
 
 # --- build ----------------------------------------------------------------

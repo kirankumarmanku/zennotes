@@ -116,6 +116,28 @@ describe('electron-builder.zotly.cjs', () => {
     assert.equal('buildVersion' in require(file), false)
   })
 
+  it('takes the version from ZOTLY_VERSION into the app', () => {
+    const file = path.join(root, 'apps/desktop/electron-builder.zotly.cjs')
+    delete require.cache[file]
+    process.env.ZOTLY_VERSION = '2.96.1952'
+    try {
+      assert.equal(require(file).extraMetadata.version, '2.96.1952')
+    } finally {
+      delete process.env.ZOTLY_VERSION
+      delete require.cache[file]
+    }
+    assert.equal('extraMetadata' in require(file), 'extraMetadata' in pkg.build)
+  })
+
+  it('raises the version with every build', async () => {
+    const { zotlyMacVersion } = await import('./zotly-mac-version.mjs')
+    assert.equal(zotlyMacVersion('2.96.1', 1952), '2.96.1952')
+    assert.equal(zotlyMacVersion('2.97.0-beta.1', '1960'), '2.97.1960')
+    assert.ok(zotlyMacVersion('2.96.1', 1953) > zotlyMacVersion('2.96.1', 1952))
+    assert.throws(() => zotlyMacVersion('next', 1))
+    assert.throws(() => zotlyMacVersion('2.96.1', 'abc'))
+  })
+
   it('leaves package.json alone', () => {
     assert.equal(pkg.build.appId, 'com.adibhanna.zennotes')
     assert.equal(pkg.build.publish[0].owner, 'ZenNotes')

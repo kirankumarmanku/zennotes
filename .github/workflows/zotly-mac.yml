@@ -176,8 +176,9 @@ jobs:
           HAS_RELEASE_TOKEN: ${{ secrets.ZOTLY_RELEASE_TOKEN != '' }}
           REF_TAG: ${{ startsWith(github.ref, 'refs/tags/zotly-mac-v') && github.ref_name || '' }}
         run: |
-          version="$(node -p "require('./apps/desktop/package.json').version")"
           build="$(git rev-list --count HEAD)"
+          # The version the build carries (tooling/scripts/zotly-mac-release.sh).
+          version="$(node tooling/scripts/zotly-mac-version.mjs "$(node -p "require('./apps/desktop/package.json').version")" "${build}")"
           tag="${REF_TAG:-zotly-mac-v${version}-${build}}"
           # Fixed names beside the versioned files, so releases/latest/download/
           # links stay the same from one build to the next.

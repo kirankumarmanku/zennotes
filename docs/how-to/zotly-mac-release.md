@@ -94,6 +94,10 @@ choose **Always Allow**.
    **Publish** to keep a run's build as the `zotly-mac` workflow artifact
    only. A pushed `zotly-mac-v<anything>` tag publishes under that tag.
 
-The app's version is `apps/desktop/package.json`'s; the build number
-(`CFBundleVersion`) is the commit count, as in ZotlyApp. The in-app updater
-offers a release only when its version is higher than the installed one.
+The build number (`CFBundleVersion`) is the commit count, as in ZotlyApp.
+The app's version is `apps/desktop/package.json`'s major.minor with that
+build number as the patch (2.96.1952, say;
+`tooling/scripts/zotly-mac-version.mjs`). The in-app updater offers a
+release only when its version is higher than the installed one, so this way
+every build is offered, and an upstream merge that raises major or minor
+still moves the version up.
