@@ -100,6 +100,7 @@ export function HomeView({
   const showArchivedTasks = useStore((s) => s.showArchivedTasks)
   const hideEmptyTasks = useStore((s) => s.hideEmptyTasks)
   const tasksLoading = useStore((s) => s.tasksLoading)
+  const vaultRoot = useStore((s) => s.vault?.root ?? null)
   const vimMode = useStore((s) => s.vimMode)
   const selectNote = useStore((s) => s.selectNote)
   const setView = useStore((s) => s.setView)
@@ -180,12 +181,16 @@ export function HomeView({
 
   // Tasks are scanned lazily (normally on first Tasks-view open), so the home
   // view kicks off its own scan when it has nothing yet. The view re-renders
-  // from the store once `vaultTasks` lands.
+  // from the store once `vaultTasks` lands. It runs again when the vault
+  // changes under an open Home (a vault opened or switched after Home came
+  // up empties the list), so Home does not stay on an empty list.
   useEffect(() => {
-    if (vaultTasks.length === 0 && !tasksLoading) void refreshTasks()
-    // Intentionally mount-only: re-running on every task change would loop.
+    if (!vaultRoot) return
+    const state = useStore.getState()
+    if (state.vaultTasks.length === 0 && !state.tasksLoading) void refreshTasks()
+    // Only the vault: re-running on every task change would loop.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [vaultRoot])
 
   // One clock read drives the greeting, the day shown and the relative
   // stamps. It is read again when the day turns over, so a Home left open
@@ -318,7 +323,9 @@ export function HomeView({
   // due date instead (#990), so Home applies the same daily-note dates. Empty
   // tasks stay out on the Tasks views' switch (#1026), from the rows, the
   // overdue badge and the "+N more" alike.
-  const { today, overdueCount } = useMemo(() => {
+  // With nothing due today or overdue, Home shows the open tasks that have no
+  // date instead, so it never says "All clear" over a list of open work.
+  const { today, undated, overdueCount } = useMemo(() => {
     const dueByPath = buildDailyNoteDateByPath(notes, vaultSettings)
     const shown = filterTasksForDisplay(vaultTasks, showArchivedTasks)
     const render = computeTasksRender(
@@ -327,11 +334,17 @@ export function HomeView({
       new Date(now),
       NO_COLLAPSE
     )
-    return { today: render.groups.today, overdueCount: render.groups.overdueCount }
+    return {
+      today: render.groups.today,
+      undated: render.groups.undated,
+      overdueCount: render.groups.overdueCount
+    }
   }, [vaultTasks, showArchivedTasks, hideEmptyTasks, now, notes, vaultSettings])
 
-  const visibleTasks = today.slice(0, MAX_TASKS)
-  const hiddenTaskCount = today.length - visibleTasks.length
+  const showingUndated = today.length === 0 && undated.length > 0
+  const homeTasks = showingUndated ? undated : today
+  const visibleTasks = homeTasks.slice(0, MAX_TASKS)
+  const hiddenTaskCount = homeTasks.length - visibleTasks.length
   const summary = daySummary({
     openTasks: today.filter((task) => !task.checked).length,
     overdue: overdueCount,
@@ -492,6 +505,11 @@ export function HomeView({
               ) : null
             }
           />
+          {showingUndated && (
+            <p className="mt-1.5 px-3 text-xs text-ink-400" data-home-tasks-undated>
+              Nothing due today. Open tasks without a date:
+            </p>
+          )}
           {visibleTasks.length > 0 ? (
             <ul className="mt-1.5 space-y-0.5">
               {visibleTasks.map((task) => (
