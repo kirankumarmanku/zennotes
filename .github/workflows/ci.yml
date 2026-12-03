@@ -39,9 +39,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Zotly fork: Apple silicon Macs only (macos-latest is arm64).
+        # Zotly fork: Linux only. GitHub often can't find a free Apple silicon
+        # Mac and drops the job after 15 minutes, and this contract has
+        # nothing Mac-specific; Zotly Mac builds the Mac app on every push.
         os:
-          - macos-latest
+          - ubuntu-latest
     env:
       ZENNOTES_SERVER_CONTRACT_BINARY: ${{ github.workspace }}/.znserver-bin/zennotes-server
       ZENNOTES_SERVER_CONTRACT_REQUIRE_MARKS: "1"
@@ -85,11 +87,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Zotly fork: Apple silicon Macs only (macos-latest is arm64). Upstream
-        # also builds ubuntu-latest, ubuntu-24.04-arm, windows-latest and
+        # Zotly fork: Linux only, which also runs the editor's browser checks
+        # below. GitHub often can't find a free Apple silicon Mac and drops a
+        # macos-latest job after 15 minutes unstarted, and Zotly Mac already
+        # builds and signs the Mac app on every push to main. Upstream also
+        # builds macos-latest, ubuntu-24.04-arm, windows-latest and
         # windows-11-arm here.
         os:
-          - macos-latest
+          - ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
