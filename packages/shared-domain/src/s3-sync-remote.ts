@@ -36,6 +36,13 @@ import { S3PreconditionFailedError, sha256Hex, type S3ObjectStore } from './s3-o
  *   boundary, written every `snapshotEvery` changes so a new device does not
  *   replay the log from the start.
  *
+ * An upsert's bytes are resolved and checked against its SHA-256 once per
+ * mutation request, before anything is planned or written. A host whose
+ * scanner keeps large files out of `data` (the desktop keeps files over
+ * 5 MiB on disk and sends only their hash and length) supplies
+ * `resolveContent` to read them; the phones send every file inline and use
+ * the default decoder.
+ *
  * Readable vaults only for now: `aes-gcm` content (ZNE1 end-to-end
  * encryption) is refused until the vault cipher is wired in.
  */
@@ -107,6 +114,12 @@ export interface S3SyncRemoteOptions {
   prefix?: string
   snapshotEvery?: number
   mutateAttempts?: number
+  /**
+   * The bytes to upload for an upsert's content. The remote checks them
+   * against `content.sha256` before it writes anything. Without it, inline
+   * UTF-8 and base64 `data` is decoded with {@link decodeS3SyncContent}.
+   */
+  resolveContent?(content: CloudSyncContent): Promise<Uint8Array>
 }
 
 /** A sync error the coordinator reads by status and code, as it reads Cloud's. */
@@ -160,7 +173,8 @@ function parse<T>(bytes: Uint8Array, key: string): T {
   }
 }
 
-function contentBytes(content: CloudSyncContent): Uint8Array {
+/** The bytes of inline content: UTF-8 text or base64. Encrypted content is refused. */
+export function decodeS3SyncContent(content: CloudSyncContent): Uint8Array {
   if (content.encoding === 'utf8') return encoder.encode(content.data)
   if (content.encoding === 'base64') return base64Decode(content.data)
   throw new S3SyncError('This S3 vault is not end-to-end encrypted, so it cannot take encrypted content.', 400, 'SYNC_ENCRYPTION_UNSUPPORTED')
@@ -404,8 +418,33 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
     state.lastSnapshot = state.sequence
   }
 
+  /**
+   * The verified bytes of every upsert in a request, by SHA-256. Each unique
+   * hash is resolved once, so a retry after a lost log race reuses these
+   * bytes instead of reading the source again; a mismatch fails the request
+   * before any blob or log entry is written.
+   */
+  async function resolveUploads(mutations: CloudSyncMutation[]): Promise<Map<string, Uint8Array>> {
+    const bodies = new Map<string, Uint8Array>()
+    for (const m of mutations) {
+      if (m.type !== 'upsert' || bodies.has(m.content.sha256)) continue
+      const bytes = options.resolveContent
+        ? await options.resolveContent(m.content)
+        : decodeS3SyncContent(m.content)
+      if ((await sha256Hex(bytes)) !== m.content.sha256) {
+        throw new S3SyncError(
+          `A file's bytes do not match the hash sent with them (${m.content.sha256}).`,
+          422,
+          'VALIDATION_FAILED'
+        )
+      }
+      bodies.set(m.content.sha256, bytes)
+    }
+    return bodies
+  }
+
   /** One attempt at a batch against `state`; changes are not yet durable. */
-  function plan(state: S3SyncState, mutations: CloudSyncMutation[]) {
+  function plan(state: S3SyncState, mutations: CloudSyncMutation[], bodies: Map<string, Uint8Array>) {
     const draft = cloneState(state)
     const acknowledged: CloudSyncMutationAcknowledgement[] = []
     const conflicts: CloudSyncConflict[] = []
@@ -456,7 +495,8 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
           revision: item!.revision + 1
         }
       } else {
-        const bytes = contentBytes(m.content)
+        const bytes = bodies.get(m.content.sha256)
+        if (!bytes) throw new S3SyncError('An upload was planned without its verified bytes.', 500, 'SYNC_INTERNAL')
         uploads.set(m.content.sha256, bytes)
         change = {
           item_id: m.item_id,
@@ -487,13 +527,12 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
 
   const uploaded = new Set<string>()
 
+  /** Blobs go up before the log entry that names them. `uploads` holds only
+   *  bytes `resolveUploads` already checked against their hash. */
   async function upload(vaultId: string, uploads: Map<string, Uint8Array>): Promise<void> {
     for (const [sha, bytes] of uploads) {
       const key = blobKey(vaultId, sha)
       if (uploaded.has(key)) continue
-      if ((await sha256Hex(bytes)) !== sha) {
-        throw new S3SyncError(`A file's bytes do not match the hash sent with them (${sha}).`, 422, 'VALIDATION_FAILED')
-      }
       try {
         await store.put(key, bytes, { ifNoneMatch: '*', contentType: 'application/octet-stream' })
       } catch (error) {
@@ -580,9 +619,10 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
     },
 
     async mutate(vaultId, body: CloudSyncMutationRequest): Promise<CloudSyncMutationResponse> {
+      const bodies = await resolveUploads(body.mutations)
       for (let attempt = 0; attempt < attempts; attempt++) {
         const state = await refresh(vaultId)
-        const { draft, acknowledged, conflicts, changes, uploads } = plan(state, body.mutations)
+        const { draft, acknowledged, conflicts, changes, uploads } = plan(state, body.mutations, bodies)
         if (changes.length === 0) return { acknowledged, conflicts, cursor: state.sequence }
         await upload(vaultId, uploads)
         const record: S3SyncLogRecord = { format: FORMAT, first_sequence: changes[0].sequence, changes }

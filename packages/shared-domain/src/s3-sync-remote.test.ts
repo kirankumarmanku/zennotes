@@ -348,6 +348,154 @@ function device(store: S3ObjectStore, name: string) {
   return { files: files.files, sync: () => coordinator.sync() }
 }
 
+describe('S3 sync remote with a content resolver', () => {
+  /** Bytes made in the test: binary, a little over the desktop's 5 MiB inline limit. */
+  function largeBytes(seed: number): Buffer {
+    const bytes = Buffer.alloc(5 * 1024 * 1024 + 777)
+    let x = seed >>> 0
+    for (let i = 0; i < bytes.length; i++) {
+      x = (Math.imul(x, 1103515245) + 12345) >>> 0
+      bytes[i] = x >>> 16
+    }
+    return bytes
+  }
+  const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+
+  /** Content as the desktop scanner sends a large file: no data, the real hash and length. */
+  function pathBacked(bytes: Buffer): CloudSyncContent {
+    return { encoding: 'base64', data: '', sha256: sha(bytes), byte_length: bytes.length, media_type: 'application/pdf' }
+  }
+
+  function largeUpsert(itemId: string, path: string, content: CloudSyncContent): CloudSyncMutation {
+    return { type: 'upsert', operation_id: `op-${++op}`, item_id: itemId, base_revision: null, path, kind: 'binary', content }
+  }
+
+  function resolverFor(sources: Map<CloudSyncContent, Uint8Array>) {
+    const calls: string[] = []
+    return {
+      calls,
+      async resolve(content: CloudSyncContent): Promise<Uint8Array> {
+        calls.push(content.sha256)
+        const bytes = sources.get(content)
+        if (!bytes) throw new Error('no source')
+        return bytes
+      }
+    }
+  }
+
+  it('uploads the resolved bytes under their hash, once per hash, and a second device reads them back', async () => {
+    const store = createMemoryS3ObjectStore()
+    const bytes = largeBytes(3)
+    const first = pathBacked(bytes)
+    const copy = pathBacked(bytes)
+    const resolver = resolverFor(new Map([[first, bytes], [copy, bytes]]))
+    const remote = createS3SyncRemote({ store, resolveContent: resolver.resolve })
+
+    const result = await remote.mutate(VAULT, {
+      mutations: [largeUpsert('pdf', 'files/a.pdf', first), largeUpsert('pdf-copy', 'files/b.pdf', copy)]
+    })
+    expect(result.conflicts).toEqual([])
+    expect(resolver.calls).toEqual([sha(bytes)])
+    const blobs = [...store.objects.keys()].filter((key) => key.includes('/blobs/'))
+    expect(blobs).toEqual([`vaults/${VAULT}/blobs/${sha(bytes)}`])
+    expect(Buffer.from(store.objects.get(blobs[0])!.body).equals(bytes)).toBe(true)
+
+    const other = createS3SyncRemote({ store })
+    const [change] = (await other.changes(VAULT, 0)).data
+    expect(change.content).toMatchObject({ sha256: sha(bytes), byte_length: bytes.length, encoding: 'base64' })
+    expect(Buffer.from(change.content!.data, 'base64').equals(bytes)).toBe(true)
+  })
+
+  it('writes no blob or log entry when the resolved bytes do not match the hash', async () => {
+    const store = createMemoryS3ObjectStore()
+    const bytes = largeBytes(4)
+    const content = pathBacked(bytes)
+    const resolver = resolverFor(new Map([[content, largeBytes(5)]]))
+    const remote = createS3SyncRemote({
+      store,
+      resolveContent: async (c) => (c === content ? resolver.resolve(c) : Buffer.from(c.data, 'utf8'))
+    })
+    await expect(
+      remote.mutate(VAULT, { mutations: [upsert('n1', 'a.md', 'small note', null), largeUpsert('pdf', 'files/a.pdf', content)] })
+    ).rejects.toMatchObject({ status: 422, code: 'VALIDATION_FAILED' })
+    expect(store.objects.size).toBe(0)
+  })
+
+  it('fails before writing when the resolver refuses the content', async () => {
+    const store = createMemoryS3ObjectStore()
+    const remote = createS3SyncRemote({
+      store,
+      resolveContent: async () => {
+        throw new Error('This file changed while ZenNotes was preparing it for S3 sync.')
+      }
+    })
+    await expect(remote.mutate(VAULT, { mutations: [largeUpsert('pdf', 'a.pdf', pathBacked(largeBytes(6)))] })).rejects.toThrow(
+      'changed while ZenNotes was preparing it'
+    )
+    expect(store.objects.size).toBe(0)
+  })
+
+  it('reuses the verified bytes when a conditional log write loses the race', async () => {
+    const raw = createMemoryS3ObjectStore()
+    const bytes = largeBytes(8)
+    const content = pathBacked(bytes)
+    const resolver = resolverFor(new Map([[content, bytes]]))
+    const blobPuts: string[] = []
+    let raced = false
+    const store: S3ObjectStore = {
+      get: (key) => raw.get(key),
+      list: (prefix, options) => raw.list(prefix, options),
+      async put(key, body, options) {
+        if (key.includes('/blobs/')) blobPuts.push(key)
+        if (key.includes('/log/') && !raced) {
+          raced = true
+          // Another device claims the same log slot first.
+          await createS3SyncRemote({ store: raw }).mutate(VAULT, { mutations: [upsert('other', 'other.md', 'other', null)] })
+        }
+        return raw.put(key, body, options)
+      }
+    }
+    const remote = createS3SyncRemote({ store, resolveContent: resolver.resolve })
+    const result = await remote.mutate(VAULT, { mutations: [largeUpsert('pdf', 'a.pdf', content)] })
+
+    expect(raced).toBe(true)
+    expect(result.acknowledged).toMatchObject([{ item_id: 'pdf', sequence: 2 }])
+    expect(resolver.calls).toEqual([sha(bytes)])
+    expect(blobPuts).toEqual([`vaults/${VAULT}/blobs/${sha(bytes)}`])
+    // Every put of a log entry or blob stayed conditional.
+    expect([...raw.objects.keys()].filter((key) => key.includes('/log/'))).toEqual([
+      `vaults/${VAULT}/log/000000000001.json`,
+      `vaults/${VAULT}/log/000000000002.json`
+    ])
+  })
+
+  it('still decodes small UTF-8 and base64 uploads without a resolver, and never stores empty bytes for a large file', async () => {
+    const store = createMemoryS3ObjectStore()
+    const remote = createS3SyncRemote({ store })
+    const binary = Buffer.from([0, 255, 7, 128])
+    await remote.mutate(VAULT, {
+      mutations: [
+        upsert('n1', 'a.md', 'hello', null),
+        largeUpsert('img', 'x.png', {
+          encoding: 'base64',
+          data: binary.toString('base64'),
+          sha256: sha(binary),
+          byte_length: binary.length,
+          media_type: 'image/png'
+        })
+      ]
+    })
+    expect(Buffer.from(store.objects.get(`vaults/${VAULT}/blobs/${sha(Buffer.from('hello'))}`)!.body).toString()).toBe('hello')
+    expect(Buffer.from(store.objects.get(`vaults/${VAULT}/blobs/${sha(binary)}`)!.body).equals(binary)).toBe(true)
+
+    const before = store.objects.size
+    await expect(
+      remote.mutate(VAULT, { mutations: [largeUpsert('pdf', 'a.pdf', pathBacked(largeBytes(9)))] })
+    ).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
+    expect(store.objects.size).toBe(before)
+  })
+})
+
 describe('S3 sync with the sync engine', () => {
   it('carries notes, edits, renames and deletes between two devices', async () => {
     const store = createMemoryS3ObjectStore()
