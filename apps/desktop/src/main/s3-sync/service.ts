@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import type { CloudSyncRunSummary } from '@zennotes/bridge-contract/cloud-sync'
+import type { CloudSyncContent, CloudSyncRunSummary } from '@zennotes/bridge-contract/cloud-sync'
 import type { S3SyncRunResult, S3SyncStatus } from '@zennotes/bridge-contract/s3-sync'
 import type { S3ObjectStore } from '@zennotes/shared-domain/s3-object-store'
 import {
@@ -17,7 +17,9 @@ import {
   type S3SyncVaultFiles,
   type S3SyncVaultRef
 } from '@zennotes/shared-domain/s3-sync-host-service'
+import { decodeS3SyncContent, S3SyncError } from '@zennotes/shared-domain/s3-sync-remote'
 import { createDesktopCloudSyncCoordinator, DesktopCloudSyncStateStore } from '@zennotes/cloud-node/cloud-sync-filesystem'
+import { cloudSyncUploadSource } from '@zennotes/cloud-node/cloud-sync-upload-source'
 
 export type { S3SyncConnection, S3SyncSecrets }
 export { S3SyncInputError } from '@zennotes/shared-domain/s3-sync-host-service'
@@ -72,6 +74,7 @@ export class S3SyncService {
         : {}),
       ...(dependencies.now ? { now: dependencies.now } : {}),
       words: { device: 'computer' },
+      resolveContent: resolveS3SyncUploadBytes,
       vaultFiles: (vault: S3SyncVaultRef) => desktopVaultFiles(vault.root),
       persistence: {
         async loadSettings() {
@@ -127,6 +130,39 @@ export class S3SyncService {
   resolveConflict(root: string, conflictId: unknown, choice: unknown): Promise<void> {
     return this.host.resolveConflict(ref(root), conflictId, choice)
   }
+}
+
+export const S3_SYNC_SOURCE_CHANGED_MESSAGE =
+  'This file changed while ZenNotes was preparing it for S3 sync. Sync again to use the latest version.'
+
+/**
+ * The bytes S3 uploads for an upsert. The scanner keeps files over 5 MiB out
+ * of `data` and remembers the file they were read from; those are read here
+ * and must still have the length and SHA-256 the scan sent, or the upload is
+ * refused before anything reaches the bucket. Inline content is decoded as
+ * the phones decode it. The file's path stays on this computer: it is never
+ * part of the content or the bucket.
+ */
+export async function resolveS3SyncUploadBytes(content: CloudSyncContent): Promise<Uint8Array> {
+  const source = cloudSyncUploadSource(content)
+  if (!source) return decodeS3SyncContent(content)
+  if (content.encoding !== 'utf8' && content.encoding !== 'base64') return decodeS3SyncContent(content)
+  let bytes: Buffer
+  try {
+    bytes = await fs.readFile(source)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') throw sourceChanged()
+    // Node's own message names the file's absolute path; keep it out.
+    throw new S3SyncError(`ZenNotes could not read a file for S3 sync (${code ?? 'read failed'}).`, 500, 'SOURCE_UNREADABLE')
+  }
+  if (bytes.byteLength !== content.byte_length) throw sourceChanged()
+  if (createHash('sha256').update(bytes).digest('hex') !== content.sha256) throw sourceChanged()
+  return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+}
+
+function sourceChanged(): S3SyncError {
+  return new S3SyncError(S3_SYNC_SOURCE_CHANGED_MESSAGE, 409, 'SOURCE_CHANGED')
 }
 
 /** The open folder's files, for bringing in the older Zotly app's notes. */

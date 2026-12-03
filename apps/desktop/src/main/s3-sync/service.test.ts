@@ -1,9 +1,22 @@
+import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createMemoryS3ObjectStore, S3RequestError, type S3ObjectStore } from '@zennotes/shared-domain/s3-object-store'
-import { keepBothPath, normalizePrefix, S3SyncService, vaultIdFor, type S3SyncSecrets } from './service'
+import { createS3SyncRemote } from '@zennotes/shared-domain/s3-sync-remote'
+import { rememberCloudSyncUploadSource } from '@zennotes/cloud-node/cloud-sync-upload-source'
+import { DesktopCloudSyncRepository } from '@zennotes/cloud-node/cloud-sync-filesystem'
+import type { CloudSyncContent } from '@zennotes/bridge-contract/cloud-sync'
+import {
+  keepBothPath,
+  normalizePrefix,
+  resolveS3SyncUploadBytes,
+  S3_SYNC_SOURCE_CHANGED_MESSAGE,
+  S3SyncService,
+  vaultIdFor,
+  type S3SyncSecrets
+} from './service'
 
 const dirs: string[] = []
 async function tempDir(): Promise<string> {
@@ -282,5 +295,154 @@ describe('S3SyncService', () => {
     expect((await phone.service.status(phone.root)).conflicts).toEqual([])
     await mac.service.sync(mac.root)
     expect(await readFile(path.join(mac.root, 'inbox', 'day.md'), 'utf8')).toBe('# Day\n- [ ] milk\n')
+  })
+
+  describe('files over the 5 MiB inline limit', () => {
+    /** Binary bytes made in the test, not valid UTF-8, a little over 6 MiB. */
+    function largeBytes(seed: number): Buffer {
+      const bytes = Buffer.alloc(6 * 1024 * 1024 + 4099)
+      let x = seed >>> 0
+      for (let i = 0; i < bytes.length; i++) {
+        x = (Math.imul(x, 1664525) + 1013904223) >>> 0
+        bytes[i] = x >>> 24
+      }
+      bytes[0] = 0xff
+      bytes[1] = 0xfe
+      return bytes
+    }
+    const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+    const keysUnder = (store: ReturnType<typeof createMemoryS3ObjectStore>, part: string) =>
+      [...store.objects.keys()].filter((key) => key.includes(part))
+
+    it('uploads a large binary file and a second computer downloads the same bytes', async () => {
+      const store = createMemoryS3ObjectStore()
+      const a = await device(store)
+      const b = await device(store)
+      const bytes = largeBytes(7)
+      await mkdir(path.join(a.root, 'attachments'), { recursive: true })
+      await writeFile(path.join(a.root, 'attachments', 'large.bin'), bytes)
+
+      expect(await a.service.save(a.root, input)).toMatchObject({ pushed: 1, conflicts: 0 })
+
+      const blobKey = `zotly/vaults/notes/blobs/${sha(bytes)}`
+      expect(keysUnder(store, '/blobs/')).toEqual([blobKey])
+      expect(Buffer.from(store.objects.get(blobKey)!.body).equals(bytes)).toBe(true)
+      // Nothing the bucket holds names where the file sits on this computer.
+      for (const key of keysUnder(store, '/log/')) {
+        const record = new TextDecoder().decode(store.objects.get(key)!.body)
+        expect(record).not.toContain(a.root)
+        expect(record).toContain('"byte_length":' + bytes.byteLength)
+      }
+
+      expect(await b.service.save(b.root, input)).toMatchObject({ pulled: 1, conflicts: 0 })
+      expect((await readFile(path.join(b.root, 'attachments', 'large.bin'))).equals(bytes)).toBe(true)
+    })
+
+    it('refuses a file that changed after the scan and writes no blob or log entry', async () => {
+      const store = createMemoryS3ObjectStore()
+      const a = await device(store)
+      await a.service.save(a.root, input)
+      const before = [...store.objects.keys()].sort()
+
+      const file = path.join(a.root, 'large.bin')
+      await writeFile(file, largeBytes(11))
+      // The desktop scanner, as a run uses it, then an edit before the upload.
+      const [scannedItem] = await new DesktopCloudSyncRepository(a.root).scan()
+      expect(scannedItem.content).toMatchObject({ data: '', byte_length: largeBytes(11).length })
+      await writeFile(file, largeBytes(99))
+
+      const remote = createS3SyncRemote({ store, prefix: 'zotly/', resolveContent: resolveS3SyncUploadBytes })
+      await expect(
+        remote.mutate('notes', {
+          mutations: [{
+            type: 'upsert',
+            operation_id: 'op-large',
+            item_id: 'item-large',
+            base_revision: null,
+            path: scannedItem.path,
+            kind: scannedItem.kind,
+            content: scannedItem.content
+          }]
+        })
+      ).rejects.toThrow(S3_SYNC_SOURCE_CHANGED_MESSAGE)
+      expect([...store.objects.keys()].sort()).toEqual(before)
+
+      // The next run scans the file as it is now and uploads it.
+      expect(await a.service.sync(a.root)).toMatchObject({ pushed: 1, conflicts: 0 })
+      expect(keysUnder(store, '/blobs/')).toEqual([`zotly/vaults/notes/blobs/${sha(largeBytes(99))}`])
+    })
+  })
+
+  describe('resolveS3SyncUploadBytes', () => {
+    async function scanned(bytes: Buffer): Promise<{ file: string; content: CloudSyncContent }> {
+      const file = path.join(await tempDir(), 'large.bin')
+      await writeFile(file, bytes)
+      // As the scanner leaves a file over the inline limit: no data, the
+      // real hash and length, and the file it came from on the side.
+      const content = rememberCloudSyncUploadSource(
+        {
+          encoding: 'base64',
+          data: '',
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+          byte_length: bytes.byteLength,
+          media_type: 'application/octet-stream'
+        },
+        file
+      )
+      return { file, content }
+    }
+    const bytes = Buffer.alloc(5 * 1024 * 1024 + 1, 0xab)
+
+    it('returns the source bytes when they still match the scan', async () => {
+      const { content } = await scanned(bytes)
+      expect(Buffer.from(await resolveS3SyncUploadBytes(content)).equals(bytes)).toBe(true)
+      expect(JSON.stringify(content)).not.toContain('large.bin')
+    })
+
+    it('refuses a source whose length, bytes or presence changed', async () => {
+      const longer = await scanned(bytes)
+      await writeFile(longer.file, Buffer.concat([bytes, Buffer.from([1])]))
+      await expect(resolveS3SyncUploadBytes(longer.content)).rejects.toThrow(S3_SYNC_SOURCE_CHANGED_MESSAGE)
+
+      const edited = await scanned(bytes)
+      await writeFile(edited.file, Buffer.alloc(bytes.length, 0xcd))
+      await expect(resolveS3SyncUploadBytes(edited.content)).rejects.toThrow(S3_SYNC_SOURCE_CHANGED_MESSAGE)
+
+      const removed = await scanned(bytes)
+      await rm(removed.file)
+      const error = await resolveS3SyncUploadBytes(removed.content).catch((e: Error) => e)
+      expect((error as Error).message).toBe(S3_SYNC_SOURCE_CHANGED_MESSAGE)
+      expect((error as Error).message).not.toContain(removed.file)
+    })
+
+    it('fails the request before any blob or log entry when the source changed', async () => {
+      const store = createMemoryS3ObjectStore()
+      const remote = createS3SyncRemote({ store, resolveContent: resolveS3SyncUploadBytes })
+      const { file, content } = await scanned(bytes)
+      await writeFile(file, Buffer.alloc(bytes.length, 0x11))
+      await expect(
+        remote.mutate('v', {
+          mutations: [
+            { type: 'upsert', operation_id: 'op-1', item_id: 'i-1', base_revision: null, path: 'large.bin', kind: 'binary', content }
+          ]
+        })
+      ).rejects.toThrow(S3_SYNC_SOURCE_CHANGED_MESSAGE)
+      expect(store.objects.size).toBe(0)
+    })
+
+    it('decodes inline UTF-8 and base64 content as before', async () => {
+      const textBytes = Buffer.from('# Plan\n')
+      const inline: CloudSyncContent = {
+        encoding: 'utf8',
+        data: '# Plan\n',
+        sha256: createHash('sha256').update(textBytes).digest('hex'),
+        byte_length: textBytes.byteLength,
+        media_type: 'text/markdown'
+      }
+      expect(Buffer.from(await resolveS3SyncUploadBytes(inline)).equals(textBytes)).toBe(true)
+      const binary = Buffer.from([0, 1, 2, 0xff])
+      const base64: CloudSyncContent = { ...inline, encoding: 'base64', data: binary.toString('base64'), media_type: 'application/octet-stream' }
+      expect(Buffer.from(await resolveS3SyncUploadBytes(base64)).equals(binary)).toBe(true)
+    })
   })
 })

@@ -1,5 +1,6 @@
 import type {
   CloudSyncBootstrapConflict,
+  CloudSyncContent,
   CloudSyncRunSummary
 } from '@zennotes/bridge-contract/cloud-sync'
 import type {
@@ -138,6 +139,10 @@ export interface S3SyncHostServiceDependencies {
   /** Defaults to signed requests over `fetch` (or `fetchImplementation`).
    *  Tests pass an in-memory bucket. */
   createStore?(connection: S3SyncConnection): S3ObjectStore
+  /** The bytes to upload for an upsert, for a host whose scanner keeps large
+   *  files out of the content it sends (the desktop). The phones leave it
+   *  out and every upload is decoded from its inline data. */
+  resolveContent?(content: CloudSyncContent): Promise<Uint8Array>
   /** The phones send S3 requests through their native HTTP, outside CORS. */
   fetchImplementation?: typeof fetch
   /** Why this vault already syncs elsewhere (Cloud, iCloud), or null. */
@@ -546,7 +551,11 @@ export class S3SyncHostService {
 
   private async coordinator(vault: S3SyncVaultRef, settings: S3SyncVaultSettings): Promise<CloudSyncCoordinator> {
     const store = await this.storeFor(vault, settings)
-    const remote = createS3SyncRemote({ store, prefix: settings.prefix })
+    const remote = createS3SyncRemote({
+      store,
+      prefix: settings.prefix,
+      ...(this.dependencies.resolveContent ? { resolveContent: this.dependencies.resolveContent } : {})
+    })
     return await this.dependencies.createCoordinator({ vault, settings, remote, name: `S3 (${settings.bucket})` })
   }
 
