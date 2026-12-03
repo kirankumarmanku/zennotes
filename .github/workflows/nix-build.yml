@@ -18,6 +18,8 @@ permissions:
 
 jobs:
   build:
+    # Zotly fork: it builds only Apple silicon Macs, so this runs upstream only.
+    if: github.repository == 'ZenNotes/zennotes'
     runs-on: ubuntu-latest
     env:
       # cache.nixos.org occasionally corrupts NAR streams over HTTP/2; dodge it.

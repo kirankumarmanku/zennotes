@@ -39,8 +39,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Zotly fork: Apple silicon Macs only (macos-latest is arm64).
         os:
-          - ubuntu-latest
           - macos-latest
     env:
       ZENNOTES_SERVER_CONTRACT_BINARY: ${{ github.workspace }}/.znserver-bin/zennotes-server
@@ -85,15 +85,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Zotly fork: Apple silicon Macs only (macos-latest is arm64). Upstream
+        # also builds ubuntu-latest, ubuntu-24.04-arm, windows-latest and
+        # windows-11-arm here.
         os:
-          - ubuntu-latest
-          # GitHub's free arm64 Linux runner for public repos.
-          - ubuntu-24.04-arm
           - macos-latest
-          - windows-latest
-          # And its Windows counterpart, where the ARM64 release build comes
-          # from (#928).
-          - windows-11-arm
     steps:
       - name: Check out repository
         uses: actions/checkout@v7

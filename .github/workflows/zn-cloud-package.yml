@@ -35,6 +35,8 @@ concurrency:
 
 jobs:
   candidate:
+    # Zotly fork: it builds only Apple silicon Macs, so this runs upstream only.
+    if: github.repository == 'ZenNotes/zennotes'
     name: Install check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:

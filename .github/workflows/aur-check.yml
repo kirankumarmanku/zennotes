@@ -14,6 +14,8 @@ on:
 
 jobs:
   makepkg:
+    # Zotly fork: it builds only Apple silicon Macs, so this runs upstream only.
+    if: github.repository == 'ZenNotes/zennotes'
     name: makepkg (Arch)
     runs-on: ubuntu-latest
     container: archlinux:base-devel

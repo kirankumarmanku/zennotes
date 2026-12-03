@@ -85,7 +85,9 @@ choose **Always Allow**.
    and marks it latest, so these links always download the newest build:
 
    - Apple silicon: https://github.com/kirankumarmanku/zennotes/releases/latest/download/ZenNotes-mac-arm64.dmg
-   - Intel: https://github.com/kirankumarmanku/zennotes/releases/latest/download/ZenNotes-mac-x64.dmg
+
+   The workflow builds Apple silicon only; `ZOTLY_ARCH=x64` still builds for
+   Intel Macs locally.
 
    The fork is public, so anyone with a link can download the app. Untick
    **Publish** to keep a run's build as the `zotly-mac` workflow artifact
