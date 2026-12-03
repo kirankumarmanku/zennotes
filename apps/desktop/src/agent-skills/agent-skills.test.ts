@@ -21,6 +21,7 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { DatabaseSidecar } from '@bridge-contract/databases'
 import { CALLOUT_TYPES, calloutGroupFor } from '@renderer/lib/callout-types'
+import { AGENT_SKILLS_CLIENTS } from '@shared/agent-skills-clients'
 import { trailingBlockIdRange } from '@shared/block-anchors'
 import { parseCsv, parseRows } from '@shared/database-csv'
 import { dbNormalizeSidecar } from '@shared/database-ops'
@@ -464,7 +465,6 @@ describe('the plugin manifests', () => {
     'plugins/zennotes/plugin.json',
     'plugins/zennotes/.claude-plugin/plugin.json',
     'plugins/zennotes/.cursor-plugin/plugin.json',
-    'plugins/zennotes/.antigravity-plugin/plugin.json',
     'plugins/zennotes/gemini-extension.json'
   ]
   const load = (file: string): Record<string, unknown> =>
@@ -558,6 +558,16 @@ describe('the plugin manifests', () => {
     expect((manifest.description as string).length).toBeLessThanOrEqual(1024)
   })
 
+  // Antigravity reads plugin.json when it has no manifest of its own, and its
+  // strict check fails on a plugin.json it would ignore beside one. The logo is
+  // the one field it reads there that no other agent needs.
+  it('gives Antigravity the shared plugin.json, with a logo, and no manifest of its own', () => {
+    expect(existsSync(path.join(REPO_DIR, 'plugins/zennotes/.antigravity-plugin'))).toBe(false)
+    const manifest = load('plugins/zennotes/plugin.json')
+    expect(manifest.logo).toBe('assets/icon.png')
+    expect(existsSync(path.join(REPO_DIR, 'plugins/zennotes', manifest.logo as string))).toBe(true)
+  })
+
   it('packs for OpenAI the one manifest written for it, and for Gemini a manifest at the root', () => {
     const openai = read(path.join(REPO_DIR, 'scripts/package-openai.sh'))
     // The upload does not say which manifest it reads when a folder holds several.
@@ -582,5 +592,23 @@ describe('the plugin manifests', () => {
     expect(readme).toContain('https://github.com/ZenNotes/agent-skills/tree/main/plugins/zennotes')
     expect(readme).toContain('claude plugin marketplace add ZenNotes/agent-skills')
     expect(readme).toContain('codex plugin marketplace add ZenNotes/agent-skills')
+  })
+
+  // Settings → Connectors offers these to copy; the README is where they were
+  // written down and run. A command changed in one place only is caught here.
+  it('gives Settings the same plugin commands the README gives', () => {
+    const readme = read(path.join(REPO_DIR, 'README.md'))
+    const withCommands = AGENT_SKILLS_CLIENTS.filter((client) => client.pluginCommands)
+    expect(withCommands.map((client) => client.id)).toEqual([
+      'claude-code',
+      'codex',
+      'gemini-cli',
+      'hermes'
+    ])
+    for (const client of withCommands) {
+      for (const line of client.pluginCommands ?? []) {
+        expect(readme, `${client.id}: ${line}`).toContain(`\n${line}\n`)
+      }
+    }
   })
 })

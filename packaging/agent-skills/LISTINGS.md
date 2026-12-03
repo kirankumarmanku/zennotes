@@ -6,7 +6,21 @@ files in `repo/`. Rules change: read the linked page once more before submitting
 say here what changed.
 
 Every submission is an act on one of Adib's accounts and is his to make or to hand over.
-Nothing in this file has been submitted.
+
+## Status, 2026-12-02
+
+| Directory | State |
+| --- | --- |
+| Repository | `ZenNotes/agent-skills` public, release `0.1.1` (Latest) with `zennotes-gemini.tar.gz`, topic `gemini-cli-extension` |
+| Privacy page | zennotes.org/privacy is live and names Lumary Labs LLC; both READMEs link it with a support contact |
+| Gemini CLI | Listed by topic; the archive passes `gemini extensions validate` |
+| Hermes | Pull request NousResearch/hermes-agent#162984, pinned at the `0.1.0` commit, `hermes plugins validate` passed. A new commit means a new pull request, so it stays on `0.1.0` (the skills are the same) |
+| Cursor | Application submitted on cursor.com/marketplace/publish, contact adib@lumarylabs.com |
+| Grok and Grok Bot | Submitted on grok.com/marketplace/submit-a-plugin after three eval cases passed in the Grok CLI |
+| Antigravity | Partner form submitted; `agy plugin validate --strict` passes at `0.1.1`, and `agy plugin install` from the repository works |
+| Claude | Submitted on claude.ai/directory/manage; in the security scan. Auto-publish of later versions is off |
+| Kiro | Submitted on kiro.dev/powers/submit; Kiro writes back only if it takes the listing |
+| OpenAI | Lumary Labs LLC verified. `0.1.1` uploaded as a draft, not submitted. Blocked by OpenAI: "We are not accepting more skills-only submissions at this time." Also wants a terms of service URL (zennotes.org has none); its privacy policy check could not finish and offers a human review instead |
 
 ## Before any of them
 
