@@ -80,7 +80,8 @@ choose **Always Allow**.
    git push origin zotly-mac-v<version>-<build>
    ```
 
-5. Run **Zotly Mac** from the Actions tab. Each run publishes a release on
+5. Every push to `main` runs **Zotly Mac**, and you can also run it from the
+   Actions tab. Each run publishes a release on
    this fork, the way ZotlyApp publishes Zotly on its public releases repo,
    and marks it latest, so these links always download the newest build:
 

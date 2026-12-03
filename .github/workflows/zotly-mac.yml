@@ -9,8 +9,9 @@ name: Zotly Mac
 # sign-in. Each run makes or updates a zotly-mac-v<version>-<build> release
 # and marks it latest, so these links always give the newest build:
 #   https://github.com/kirankumarmanku/zennotes/releases/latest/download/ZenNotes-mac-arm64.dmg
-# Run it from the Actions tab (untick "Publish" to keep the build as a
-# workflow artifact only), or push a zotly-mac-v* tag.
+# Every push to main builds and publishes it. Run it from the Actions tab too
+# (untick "Publish" to keep the build as a workflow artifact only), or push a
+# zotly-mac-v* tag.
 # Upstream's release.yml (v* tags) needs upstream's certificates; this one
 # does not use them.
 #
@@ -35,6 +36,9 @@ on:
         type: boolean
         default: true
   push:
+    # Kiran asked for a Mac build on every push to main (2026-12-03).
+    branches:
+      - main
     tags:
       - "zotly-mac-v*"
 
@@ -159,7 +163,7 @@ jobs:
           compression-level: 0
 
       - name: Publish the release
-        if: startsWith(github.ref, 'refs/tags/zotly-mac-v') || inputs.publish
+        if: startsWith(github.ref, 'refs/tags/zotly-mac-v') || (github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.publish
         env:
           # The workflow's own token cannot make a new tag on a commit whose
           # .github/workflows files differ from the last tag (GitHub answers
