@@ -1,9 +1,12 @@
 import type { Completion, CompletionContext, CompletionResult } from '@codemirror/autocomplete'
+import type { EditorState } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
+import { getCM } from '@replit/codemirror-vim'
 import type { TimeFormat } from '@shared/app-config'
 import { useStore } from '../store'
+import { isInsideBlockMath, isInsideCode } from './cm-inside-code'
 import { formatISODate } from './date-picker'
-import { promptDate } from './date-prompt-requests'
+import { getDatePromptRequest, promptDate } from './date-prompt-requests'
 
 interface DateShortcut {
   label: string
@@ -95,23 +98,80 @@ function buildShortcuts(now = new Date()): DateShortcut[] {
 }
 
 /**
- * Trades the `@…` trigger for the calendar. The trigger goes first, so a
- * dismissed picker leaves the text as if nothing was typed, and the picked
- * date lands exactly where the `@` stood. The position is re-clamped at
- * insert time: the modal blocks editing, but a note switched underneath it
- * (a sync, a remote change) can still shorten the document.
+ * Trades a typed trigger (`@date`, `/Date…`) for the calendar. The trigger
+ * goes first, so a dismissed picker leaves the text as if nothing was typed,
+ * and the picked date lands exactly where the trigger stood. The position is
+ * re-clamped at insert time: the modal blocks editing, but a note switched
+ * underneath it (a sync, a remote change) can still shorten the document.
  */
-function pickDate(view: EditorView, from: number, to: number): void {
+export function pickDateReplacing(view: EditorView, from: number, to: number): void {
   view.dispatch({ changes: { from, to, insert: '' }, selection: { anchor: from } })
   void promptDate({ initialDate: formatISODate(new Date()) }).then((iso) => {
     if (iso) {
       const at = Math.min(from, view.state.doc.length)
       view.dispatch({
         changes: { from: at, insert: iso },
-        selection: { anchor: at + iso.length }
+        selection: { anchor: at + iso.length },
+        scrollIntoView: true
       })
     }
-    view.focus()
+    // A calendar that replaced this one keeps the keyboard.
+    if (!getDatePromptRequest()) view.focus()
+  })
+}
+
+/** True while Vim owns the cursor as a block on a character (normal or visual). */
+function inVimNormalMode(view: EditorView): boolean {
+  const vim = getCM(view)?.state.vim as { insertMode?: boolean } | undefined
+  return !!vim && !vim.insertMode
+}
+
+/**
+ * Where a date inserted by command (`:today`, the palette) goes. A selection
+ * is replaced. Vim's normal-mode cursor sits on a character, and like `p`
+ * the date goes after it; anywhere else it goes at the caret.
+ */
+export function dateCommandRange(
+  state: EditorState,
+  vimNormal: boolean
+): { from: number; to: number } {
+  const { from, to, head } = state.selection.main
+  if (from !== to) return { from, to }
+  if (vimNormal && head < state.doc.lineAt(head).to) return { from: head + 1, to: head + 1 }
+  return { from: head, to: head }
+}
+
+function insertDateText(
+  view: EditorView,
+  range: { from: number; to: number },
+  iso: string,
+  vimNormal: boolean
+): void {
+  const from = Math.min(range.from, view.state.doc.length)
+  const to = Math.min(Math.max(range.to, from), view.state.doc.length)
+  // Normal mode cannot rest past the text, so the block lands on its last
+  // character, where `p` would leave it.
+  const anchor = from + iso.length - (vimNormal ? 1 : 0)
+  view.dispatch({ changes: { from, to, insert: iso }, selection: { anchor }, scrollIntoView: true })
+}
+
+/** `:today` and the palette's Insert Today's Date (#1140). */
+export function insertTodayAtCursor(view: EditorView, now = new Date()): void {
+  const vimNormal = inVimNormalMode(view)
+  insertDateText(view, dateCommandRange(view.state, vimNormal), formatISODate(now), vimNormal)
+}
+
+/**
+ * `:date` and the palette's Insert Date… (#1140): the calendar first, and the
+ * picked day at the cursor. Nothing changes until a day is chosen, so
+ * Escape leaves the note untouched.
+ */
+export function insertPickedDateAtCursor(view: EditorView): Promise<void> {
+  const vimNormal = inVimNormalMode(view)
+  const range = dateCommandRange(view.state, vimNormal)
+  return promptDate({ initialDate: formatISODate(new Date()) }).then((iso) => {
+    if (iso) insertDateText(view, range, iso, vimNormal)
+    if (!getDatePromptRequest()) view.focus()
   })
 }
 
@@ -128,6 +188,9 @@ function dateShortcutMatch(context: CompletionContext): {
 
   const token = match[1]
   const replaceFrom = pos - token.length
+  // `@` in code is a decorator or an annotation, not a date, and in a `$$`
+  // block it is math. The frontmatter keeps it: `due: @today` writes a date.
+  if (isInsideCode(state, replaceFrom) || isInsideBlockMath(state, replaceFrom)) return null
   return {
     replaceFrom,
     filterFrom: replaceFrom + 1,
@@ -150,7 +213,7 @@ export function dateShortcutSource(context: CompletionContext): CompletionResult
         _icon: item.icon,
         apply: (view: EditorView, _completion: Completion, _from: number, to: number) => {
           if (item.pick) {
-            pickDate(view, match.replaceFrom, to)
+            pickDateReplacing(view, match.replaceFrom, to)
             return
           }
           const insert = item.dynamicInsert ? item.dynamicInsert() : item.insert

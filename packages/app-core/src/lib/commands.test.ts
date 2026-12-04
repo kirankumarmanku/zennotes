@@ -886,3 +886,111 @@ describe('commands a host does not have', () => {
     expect(buildCommands({ includeUnavailable: true }).map((c) => c.id)).toContain('app.hideToTray')
   })
 })
+
+describe('commands run from a table cell', () => {
+  it('Insert Today writes into the cell; Insert Template leaves the note alone', async () => {
+    const { buildCommands, useStore } = await loadCommands()
+    const { EditorState } = await import('@codemirror/state')
+    const { EditorView } = await import('@codemirror/view')
+    const { markdown, markdownLanguage } = await import('@codemirror/lang-markdown')
+    const { forceParsing } = await import('@codemirror/language')
+    const { tablePlugin } = await import('./cm-table')
+    const { rememberPaletteTableCell, forgetPaletteTableCell } = await import('./table-cell-commands')
+    const { useToastStore } = await import('./toast')
+    const { formatISODate } = await import('./date-picker')
+
+    const doc = 'Intro.\n\n| A | B |\n| --- | --- |\n| one | two |\n'
+    useStore.setState({ vimMode: false })
+    const parent = document.createElement('div')
+    document.body.append(parent)
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc,
+        extensions: [markdown({ base: markdownLanguage }), tablePlugin]
+      })
+    })
+    forceParsing(view, doc.length, 5000)
+    useStore.setState({
+      activeNote: { folder: 'inbox', path: 'inbox/T.md', title: 'T', body: doc } as never,
+      selectedPath: 'inbox/T.md',
+      editorViewRef: view
+    } as never)
+    const input = document.createElement('input')
+    document.body.append(input)
+    const cell = view.dom.querySelector<HTMLElement>('.cm-table-cell[data-row="0"][data-col="1"]')!
+    cell.focus()
+    // A click lands the caret at the end of the cell.
+    const range = document.createRange()
+    range.setStart(cell.firstChild!, 3)
+    range.collapse(true)
+    window.getSelection()?.removeAllRanges()
+    window.getSelection()?.addRange(range)
+    rememberPaletteTableCell()
+    input.focus()
+
+    const commands = buildCommands()
+    const template = vi.fn()
+    useStore.setState({ openTemplatePaletteForInsert: template } as never)
+    await commands.find((c) => c.id === 'template.insert')?.run()
+    expect(template).not.toHaveBeenCalled()
+    expect(useToastStore.getState().toasts.at(-1)?.message).toBe(
+      'Insert Template into Current Note works in the note text, not in a table cell'
+    )
+
+    await commands.find((c) => c.id === 'editor.insert-today')?.run()
+    const today = formatISODate(new Date())
+    expect(cell.dataset.raw).toBe(`two${today}`)
+    expect(document.activeElement).toBe(cell)
+    view.focus()
+    expect(view.state.doc.toString()).toContain(`two${today} |`)
+    expect(view.state.doc.toString().startsWith('Intro.\n\n|')).toBe(true)
+
+    forgetPaletteTableCell()
+    view.destroy()
+    input.remove()
+    parent.remove()
+  })
+})
+
+describe('Insert Date… from the palette', () => {
+  it('hands back a promise that settles once the calendar is answered, so the palette lands it then', async () => {
+    const { buildCommands, useStore } = await loadCommands()
+    const { EditorState } = await import('@codemirror/state')
+    const { EditorView } = await import('@codemirror/view')
+    const { getDatePromptRequest, settleDatePromptRequest } = await import('./date-prompt-requests')
+
+    useStore.setState({ vimMode: false })
+    const parent = document.createElement('div')
+    document.body.append(parent)
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({ doc: 'Due ', selection: { anchor: 4 } })
+    })
+    useStore.setState({
+      activeNote: { folder: 'inbox', path: 'inbox/D.md', title: 'D', body: 'Due ' } as never,
+      selectedPath: 'inbox/D.md',
+      editorViewRef: view
+    } as never)
+
+    const ran = buildCommands()
+      .find((c) => c.id === 'editor.insert-date')
+      ?.run()
+    expect(ran).toBeInstanceOf(Promise)
+    let settled = false
+    void (ran as Promise<void>).then(() => {
+      settled = true
+    })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    const request = getDatePromptRequest()
+    expect(request).not.toBeNull()
+    settleDatePromptRequest(request!, '2026-12-24')
+    await ran
+    expect(settled).toBe(true)
+    expect(view.state.doc.toString()).toBe('Due 2026-12-24')
+
+    view.destroy()
+    parent.remove()
+  })
+})

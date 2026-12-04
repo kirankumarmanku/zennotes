@@ -708,6 +708,158 @@ describe('tablePlugin', () => {
   })
 })
 
+// iOS WebKit moves focus on a tap first and places the caret at the end of the
+// tap. A cell commit on the focusout rebuilt the table in between, the tapped
+// caret never landed, and the editor wrote its old caret back: the first tap
+// after a cell edit typed at the old caret (2.97.0 iPhone walk, traced on the
+// simulator). The commit now waits for the tap's caret.
+describe('leaving an edited cell for the note text', () => {
+  function editFirstCell(view: EditorView): HTMLElement {
+    const cell = view.dom.querySelector<HTMLElement>(
+      '.cm-table-widget [data-row="0"][data-col="0"]'
+    )!
+    cell.focus()
+    cell.textContent = 'Alicex'
+    cell.dispatchEvent(new Event('input', { bubbles: true }))
+    return cell
+  }
+
+  function textOf(view: EditorView, prefix: string): Node {
+    const line = [...view.contentDOM.querySelectorAll('.cm-line')].find((l) =>
+      l.textContent?.startsWith(prefix)
+    )!
+    return document.createTreeWalker(line, NodeFilter.SHOW_TEXT).nextNode()!
+  }
+
+  /** A finger down on a line of the note text. */
+  function pressOn(view: EditorView, prefix: string): void {
+    const touch = new Event('touchstart', { bubbles: true })
+    const points = [{ clientX: 0, clientY: 0 }]
+    Object.defineProperties(touch, { touches: { value: points }, targetTouches: { value: points } })
+    textOf(view, prefix).parentElement!.dispatchEvent(touch)
+  }
+
+  /** WebKit's tap: the press, focus moves, the caret lands as the finger
+   *  lifts, then the click. */
+  function tapInto(view: EditorView, prefix: string, offset: number): void {
+    pressOn(view, prefix)
+    view.contentDOM.focus()
+    window.getSelection()!.setBaseAndExtent(textOf(view, prefix), offset, textOf(view, prefix), offset)
+    textOf(view, prefix).parentElement!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  }
+
+  it('does not rebuild the table between the focus move and the tap landing', () => {
+    const view = mount(TABLE_DOC)
+    view.dispatch({ selection: { anchor: 0 } })
+    editFirstCell(view)
+    const widget = view.dom.querySelector('.cm-table-widget')
+    pressOn(view, 'Outro')
+    view.contentDOM.focus()
+
+    expect(view.state.doc.toString()).not.toContain('Alicex')
+    // The editor's own caret write after focus is not the tap ending.
+    document.dispatchEvent(new Event('selectionchange'))
+    expect(view.state.doc.toString()).not.toContain('Alicex')
+    expect(view.dom.querySelector('.cm-table-widget')).toBe(widget)
+    view.destroy()
+  })
+
+  it('commits once the tapped caret lands, and keeps it', () => {
+    const view = mount(TABLE_DOC)
+    view.dispatch({ selection: { anchor: 0 } })
+    editFirstCell(view)
+    tapInto(view, 'Outro', 3)
+
+    const doc = view.state.doc.toString()
+    expect(doc).toContain('| Alicex |')
+    expect(view.state.selection.main.head).toBe(doc.indexOf('Outro') + 3)
+    view.destroy()
+  })
+
+  it('keeps a tap above the table at its spot', () => {
+    const view = mount(TABLE_DOC)
+    view.dispatch({ selection: { anchor: TABLE_DOC.length } })
+    editFirstCell(view)
+    tapInto(view, 'Intro', 2)
+
+    expect(view.state.doc.toString()).toContain('| Alicex |')
+    expect(view.state.selection.main.head).toBe(2)
+    view.destroy()
+  })
+
+  it('commits before a key press reaches the note', () => {
+    const view = mount(TABLE_DOC)
+    editFirstCell(view)
+    pressOn(view, 'Outro')
+    view.contentDOM.focus()
+    view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))
+
+    expect(view.state.doc.toString()).toContain('| Alicex |')
+    view.destroy()
+  })
+
+  it('commits after a short wait when no caret lands', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const view = mount(TABLE_DOC)
+      editFirstCell(view)
+      pressOn(view, 'Outro')
+      view.contentDOM.focus()
+      vi.advanceTimersByTime(550)
+      expect(view.state.doc.toString()).not.toContain('Alicex')
+      vi.advanceTimersByTime(100)
+
+      expect(view.state.doc.toString()).toContain('| Alicex |')
+      view.destroy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('holds the edit when focus comes back into the table, and commits on the next exit', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const view = mount(TABLE_DOC)
+      const cell = editFirstCell(view)
+      pressOn(view, 'Outro')
+      view.contentDOM.focus()
+      cell.focus()
+      vi.advanceTimersByTime(1000)
+      expect(view.state.doc.toString()).not.toContain('Alicex')
+
+      const outside = document.createElement('button')
+      document.body.append(outside)
+      outside.focus()
+      expect(view.state.doc.toString()).toContain('| Alicex |')
+      outside.remove()
+      view.destroy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('commits at once when focus moves to the note text without a press (keyboard, code)', () => {
+    const view = mount(TABLE_DOC)
+    editFirstCell(view)
+    view.contentDOM.focus()
+
+    expect(view.state.doc.toString()).toContain('| Alicex |')
+    view.destroy()
+  })
+
+  it('commits at once when focus leaves the editor', () => {
+    const view = mount(TABLE_DOC)
+    editFirstCell(view)
+    const outside = document.createElement('button')
+    document.body.append(outside)
+    outside.focus()
+
+    expect(view.state.doc.toString()).toContain('| Alicex |')
+    outside.remove()
+    view.destroy()
+  })
+})
+
 describe('vim word motions (cell cursor)', () => {
   const t = 'foo bar baz'
   it('w moves to the next word start', () => {

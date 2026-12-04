@@ -19,7 +19,30 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const versionPattern = /^[a-zA-Z0-9][a-zA-Z0-9.+-]{0,99}$/
 const supported = (platform, arch) =>
-  ['darwin', 'linux'].includes(platform) && ['x64', 'arm64'].includes(arch)
+  ['darwin', 'linux', 'win32'].includes(platform) &&
+  ['x64', 'arm64'].includes(arch)
+
+// Windows (#1141): the release archive is a zip holding `zn.exe`, and Go
+// names the platform `windows` where Node says `win32`. The manifest keys
+// stay Node's names, so `win32-x64` and `win32-arm64`.
+export const terminalBinaryName = (platform) =>
+  platform === 'win32' ? 'zn.exe' : 'zn'
+const goPlatform = (platform) => (platform === 'win32' ? 'windows' : platform)
+const archiveExtension = (platform) =>
+  platform === 'win32' ? 'zip' : 'tar.gz'
+
+/**
+ * The tar that can read a release archive. On a Windows host that is the
+ * bsdtar Windows ships in System32, named in full so a GNU tar earlier on
+ * PATH (Git's, which cannot read zip) is never picked. bsdtar on macOS reads
+ * both formats; GNU tar on Linux reads only the tarballs, and a Windows
+ * package is never built there.
+ */
+export function archiveTar(host = process.platform) {
+  return host === 'win32'
+    ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe')
+    : 'tar'
+}
 
 export function inspectTerminalBinary(bytes, platform, arch) {
   if (!supported(platform, arch))
@@ -32,6 +55,18 @@ export function inspectTerminalBinary(bytes, platform, arch) {
     if (bytes.readUInt32LE(0) !== 0xfeedfacf)
       throw new Error('Terminal artifact is not a Mach-O executable.')
     if (bytes.readUInt32LE(4) !== (arch === 'arm64' ? 0x0100000c : 0x01000007))
+      throw new Error('Terminal architecture mismatch.')
+  } else if (platform === 'win32') {
+    // A PE image: `MZ`, then at the offset stored at 0x3c the `PE\0\0`
+    // signature followed by the machine type.
+    const peOffset = bytes.readUInt32LE(0x3c)
+    if (
+      bytes.readUInt16LE(0) !== 0x5a4d ||
+      peOffset + 6 > bytes.length ||
+      bytes.readUInt32LE(peOffset) !== 0x00004550
+    )
+      throw new Error('Terminal artifact is not a Windows executable.')
+    if (bytes.readUInt16LE(peOffset + 4) !== (arch === 'arm64' ? 0xaa64 : 0x8664))
       throw new Error('Terminal architecture mismatch.')
   } else {
     if (
@@ -59,17 +94,61 @@ export function validateTerminalRelease(manifest, platform, arch) {
       'Terminal release requires a version, source commit, and integration protocol.',
     )
   const artifact = pin.artifacts?.[`${platform}-${arch}`]
+  // A pin from before zn shipped Windows entries (0.20.1 and older) has no
+  // win32 key. A Windows package then ships without a bundled zn, the way
+  // every Windows build did before 2.97.0, instead of failing; Settings, CLI
+  // says the CLI is unavailable. Pinning a zn with Windows entries is the fix.
+  if (!artifact && platform === 'win32') return null
   if (!artifact || !/^[a-f0-9]{64}$/.test(artifact.sha256 ?? ''))
     throw new Error(
       `Missing verified terminal artifact for ${platform}-${arch}.`,
     )
   const goArch = arch === 'x64' ? 'amd64' : arch
-  const expected = `https://github.com/ZenNotes/tui/releases/download/v${pin.version}/zn_${pin.version}_${platform}_${goArch}.tar.gz`
+  const expected = `https://github.com/ZenNotes/tui/releases/download/v${pin.version}/zn_${pin.version}_${goPlatform(platform)}_${goArch}.${archiveExtension(platform)}`
   if (artifact.url !== expected)
     throw new Error(
       'Terminal artifact URL must name the pinned GitHub release archive.',
     )
   return { ...pin, artifact }
+}
+
+const transientRenameCodes = new Set(['EPERM', 'EBUSY', 'EACCES'])
+
+/**
+ * A rename that rides out Windows holding a file open for a moment. The
+ * integration probe runs `zn.exe` from the stage folder just before the
+ * folder is renamed into place, and Windows can keep the exe open briefly
+ * after the process exits (and an antivirus scan of a freshly written exe
+ * holds it too). Renaming the folder then fails with EPERM, EBUSY or
+ * EACCES; a windows-11-arm packaging run failed that way (2.97.0, the first
+ * release bundling the Windows zn). On Windows those codes are retried with
+ * a growing pause, about 4.5 seconds in all; anything else, and every error
+ * elsewhere, is thrown at once.
+ */
+export async function renameRetryingOnWindows(
+  from,
+  to,
+  {
+    platform = process.platform,
+    attempts = 10,
+    delayMs = 100,
+    renameImpl = rename,
+    wait = (ms) => new Promise((done) => setTimeout(done, ms)),
+  } = {},
+) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await renameImpl(from, to)
+    } catch (error) {
+      if (
+        platform !== 'win32' ||
+        !transientRenameCodes.has(error?.code) ||
+        attempt >= attempts
+      )
+        throw error
+      await wait(delayMs * attempt)
+    }
+  }
 }
 
 async function checkProbe(binary, manifest) {
@@ -100,7 +179,7 @@ async function installStage(output, bytes, license, manifest, probe) {
   const retired = `${output}.retired-${randomUUID()}`
   let replaced = false
   try {
-    const binary = join(stage, 'zn')
+    const binary = join(stage, terminalBinaryName(manifest.platform))
     await writeFile(binary, bytes)
     await writeFile(join(stage, 'LICENSE'), license)
     await writeFile(
@@ -125,15 +204,15 @@ async function installStage(output, bytes, license, manifest, probe) {
     )
       await checkProbe(binary, manifest)
     try {
-      await rename(output, retired)
+      await renameRetryingOnWindows(output, retired)
       replaced = true
     } catch (error) {
       if (error.code !== 'ENOENT') throw error
     }
     try {
-      await rename(stage, output)
+      await renameRetryingOnWindows(stage, output)
     } catch (error) {
-      if (replaced) await rename(retired, output)
+      if (replaced) await renameRetryingOnWindows(retired, output)
       throw error
     }
     if (replaced) await rm(retired, { recursive: true, force: true })
@@ -174,7 +253,7 @@ export async function stageTerminalArtifact({
       throw new Error(
         'Local terminal artifact platform or architecture mismatch.',
       )
-    const bytes = await readFile(join(source, 'zn'))
+    const bytes = await readFile(join(source, terminalBinaryName(platform)))
     if (hash(bytes) !== manifest.binarySha256)
       throw new Error('Local terminal artifact checksum mismatch.')
     return installStage(
@@ -215,18 +294,22 @@ export async function stageTerminalArtifact({
     throw new Error('Terminal release checksum mismatch.')
   const scratch = await mkdtemp(join(tmpdir(), 'zn-terminal-artifact-'))
   try {
-    const archivePath = join(scratch, 'release.tar.gz')
+    const archivePath = join(scratch, `release.${archiveExtension(platform)}`)
     await writeFile(archivePath, archive)
     // Read only the named files to stdout. Archive paths are never extracted
     // onto the build filesystem, including links or traversal entries.
     const unpack = async (name) =>
       (
-        await exec('tar', ['-xOzf', archivePath, name], {
-          encoding: 'buffer',
-          maxBuffer: 128 * 1024 * 1024,
-        })
+        await exec(
+          archiveTar(),
+          [platform === 'win32' ? '-xOf' : '-xOzf', archivePath, name],
+          {
+            encoding: 'buffer',
+            maxBuffer: 128 * 1024 * 1024,
+          },
+        )
       ).stdout
-    const bytes = await unpack('zn'),
+    const bytes = await unpack(terminalBinaryName(platform)),
       license = await unpack('LICENSE')
     return installStage(
       output,

@@ -1,7 +1,7 @@
 {
   "name": "zennotes-monorepo",
   "private": true,
-  "version": "2.96.1",
+  "version": "2.97.0",
   "description": "ZenNotes monorepo for desktop, web, and self-hosted server builds",
   "packageManager": "npm@10.9.2",
   "engines": {
@@ -71,6 +71,6 @@
   },
   "devDependencies": {
     "turbo": "^2.11.13",
-    "vite": "^6.4.3"
+    "vite": "^6.4.6"
   }
 }
