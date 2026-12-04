@@ -245,6 +245,53 @@ describe('Home after the open note leaves the workspace', () => {
   })
 })
 
+describe('desktop Home guard', () => {
+  async function desktop(options: { guard?: boolean } = {}) {
+    const s = await setup()
+    if (options.guard !== false) disposers.push(s.installHomeGuard({ homeOnly: true }))
+    s.useStore.setState({ vault: { root: '/mac', name: 'Mac' } })
+    const leaf = () => {
+      const state = s.useStore.getState()
+      return findLeaf(state.paneLayout, state.activePaneId)
+    }
+    return { ...s, leaf }
+  }
+
+  it('without the guard, a rescan under Home opens the first tab, Tasks', async () => {
+    const s = await desktop({ guard: false })
+    await s.useStore.getState().openTasksView()
+    await s.openNote('one.md')
+    s.goHome()
+    await s.useStore.getState().refreshNotes()
+    expect(s.leaf()?.activeTab).toBe('zen://tasks')
+  })
+
+  it('stays on Home when notes are rescanned with Tasks open in the first tab', async () => {
+    const s = await desktop()
+    await s.useStore.getState().openTasksView()
+    await s.openNote('one.md')
+    s.goHome()
+    vault.set('three.md', '# Third note\n')
+    await s.useStore.getState().refreshNotes()
+    expect(s.leaf()).toMatchObject({ tabs: ['zen://tasks', 'one.md'], activeTab: null })
+    expect(s.useStore.getState().selectedPath).toBeNull()
+    await s.useStore.getState().openTasksView()
+    expect(s.leaf()?.activeTab).toBe('zen://tasks')
+  })
+
+  it('still lands on a remaining tab when the open note goes to Trash', async () => {
+    const s = await desktop()
+    const notes = await import('./notes')
+    const confirms = await import('./lib/confirm-requests')
+    await s.openNote('one.md')
+    await s.openNote('two.md')
+    const trashing = notes.requestTrashNote({ isCurrent: () => true }, 'two.md')
+    confirms.settleConfirmRequest(confirms.getConfirmRequest()!, true)
+    expect(await trashing).toBe('completed')
+    expect(s.useStore.getState().selectedPath).toBe('one.md')
+  })
+})
+
 describe('navigation across workspace changes', () => {
   function gate<T>() {
     let resolve!: (value: T) => void

@@ -61,13 +61,19 @@ export function goHome(): void {
  * archived, deleted). That tab is the oldest note still open behind Home, not
  * one the user chose, so show Home for those transitions instead. Deliberate
  * note navigation does not replace the note index and must remain visible.
+ *
+ * A desktop shell passes `homeOnly`: its tab strip shows where a dropped note
+ * left it, so it keeps that choice, and only a pane already showing Home is
+ * held there. Without the guard, a note save or a file change while Home was
+ * up opened the pane's first tab (often Tasks) on its own.
  */
-export function installHomeGuard(): () => void {
+export function installHomeGuard(options: { homeOnly?: boolean } = {}): () => void {
   return useStore.subscribe((state, previous) => {
     if (state.paneLayout === previous.paneLayout) return
     const leaf = findLeaf(state.paneLayout, state.activePaneId)
     if (!leaf || leaf.activeTab === null) return
     const before = findLeaf(previous.paneLayout, state.activePaneId)
+    if (options.homeOnly && before?.activeTab !== null) return
     const rescannedFromHome =
       state.notes !== previous.notes &&
       before?.activeTab === null &&
