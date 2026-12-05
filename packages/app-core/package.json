@@ -1,7 +1,7 @@
 {
   "name": "@zennotes/app-core",
   "private": true,
-  "version": "2.97.0",
+  "version": "2.97.1",
   "type": "module",
   "exports": {
     "./main": "./src/main.tsx",
@@ -54,7 +54,7 @@
     "@myriaddreamin/typst-ts-web-compiler": "^0.7.0",
     "@myriaddreamin/typst.ts": "^0.7.0",
     "@replit/codemirror-vim": "^6.4.0",
-    "@terrastruct/d2": "0.1.33",
+    "@terrastruct/d2": "0.3.0",
     "@xyflow/react": "^12.12.1",
     "@zennotes/bridge-contract": "*",
     "@zennotes/shared-domain": "*",
