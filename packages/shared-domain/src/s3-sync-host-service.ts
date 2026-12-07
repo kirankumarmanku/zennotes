@@ -731,5 +731,9 @@ export function describeS3SyncError(error: unknown, bucket: string): string {
     return error.message
   }
   if (error instanceof TypeError) return `ZenNotes could not reach the bucket ${bucket}. Check the connection and the endpoint.`
+  // A phone's native request that never got an answer, after its retries.
+  if (error instanceof Error && /timed out|connection was lost|network connection/i.test(error.message)) {
+    return `The connection to the bucket ${bucket} kept timing out. Sync will try again; a stronger signal or Wi-Fi helps.`
+  }
   return error instanceof Error ? error.message : String(error)
 }

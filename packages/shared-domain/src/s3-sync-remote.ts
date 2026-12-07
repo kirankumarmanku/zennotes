@@ -56,6 +56,14 @@ const DEFAULT_PER_PAGE = 500
 const DEFAULT_SNAPSHOT_EVERY = 200
 const DEFAULT_MUTATE_ATTEMPTS = 8
 const RETAINED_OPERATIONS = 5000
+/**
+ * Requests in flight at once when a step needs many objects (file bytes in a
+ * page of changes, blobs going up, log batches another device wrote). Each
+ * request on a phone opens its own connection, so one at a time made a large
+ * vault's sync take many minutes; a handful at once stays well inside S3's
+ * per-prefix limits.
+ */
+const DEFAULT_CONCURRENCY = 6
 
 interface S3SyncItem {
   item_id: string
@@ -114,6 +122,8 @@ export interface S3SyncRemoteOptions {
   prefix?: string
   snapshotEvery?: number
   mutateAttempts?: number
+  /** Requests in flight at once for many-object steps. Defaults to 6. */
+  concurrency?: number
   /**
    * The bytes to upload for an upsert's content. The remote checks them
    * against `content.sha256` before it writes anything. Without it, inline
@@ -188,6 +198,30 @@ function contentFromBytes(item: Pick<S3SyncItem, 'encoding' | 'sha256' | 'media_
     byte_length: bytes.byteLength,
     media_type: item.media_type
   }
+}
+
+/** `work` over every item with at most `limit` running at once; results in input order. */
+async function mapLimit<Item, Result>(
+  items: readonly Item[],
+  limit: number,
+  work: (item: Item) => Promise<Result>
+): Promise<Result[]> {
+  const results = new Array<Result>(items.length)
+  let next = 0
+  let failed = false
+  const runner = async (): Promise<void> => {
+    while (!failed && next < items.length) {
+      const index = next++
+      try {
+        results[index] = await work(items[index])
+      } catch (error) {
+        failed = true
+        throw error
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(Math.max(1, limit), items.length) }, runner))
+  return results
 }
 
 function emptyState(): S3SyncState {
@@ -297,6 +331,7 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
   const prefix = options.prefix ?? ''
   const snapshotEvery = Math.max(1, options.snapshotEvery ?? DEFAULT_SNAPSHOT_EVERY)
   const attempts = Math.max(1, options.mutateAttempts ?? DEFAULT_MUTATE_ATTEMPTS)
+  const concurrency = Math.max(1, options.concurrency ?? DEFAULT_CONCURRENCY)
 
   /** Log records are immutable once written, so they are cached by key. */
   const records = new Map<string, S3SyncLogRecord>()
@@ -350,8 +385,9 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
     const fresh = (await store.list(`${root(vaultId)}log/`, startAfter ? { startAfter } : {})).filter(
       (key) => sequenceOfKey(key) > state.sequence
     )
-    for (const key of fresh) {
-      const record = await readRecord(key)
+    const freshRecords = await mapLimit(fresh, concurrency, readRecord)
+    for (const [index, key] of fresh.entries()) {
+      const record = freshRecords[index]
       if (record.first_sequence !== state.sequence + 1) {
         throw new S3SyncError(
           `The sync log has a gap after change ${state.sequence}.`,
@@ -378,8 +414,7 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
       keys = (await store.list(`${root(vaultId)}log/`)).filter((key) => sequenceOfKey(key) <= state.sequence)
     }
     const out: S3SyncLogRecord[] = []
-    for (const key of keys) {
-      const record = await readRecord(key)
+    for (const record of await mapLimit(keys, concurrency, readRecord)) {
       const last = record.first_sequence + record.changes.length - 1
       if (last > after) out.push(record)
     }
@@ -530,9 +565,9 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
   /** Blobs go up before the log entry that names them. `uploads` holds only
    *  bytes `resolveUploads` already checked against their hash. */
   async function upload(vaultId: string, uploads: Map<string, Uint8Array>): Promise<void> {
-    for (const [sha, bytes] of uploads) {
+    await mapLimit([...uploads], concurrency, async ([sha, bytes]) => {
       const key = blobKey(vaultId, sha)
-      if (uploaded.has(key)) continue
+      if (uploaded.has(key)) return
       try {
         await store.put(key, bytes, { ifNoneMatch: '*', contentType: 'application/octet-stream' })
       } catch (error) {
@@ -540,7 +575,7 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
         if (!(error instanceof S3PreconditionFailedError)) throw error
       }
       uploaded.add(key)
-    }
+    })
   }
 
   async function contentOf(vaultId: string, item: S3SyncItem): Promise<CloudSyncContent> {
@@ -574,12 +609,11 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
         cloudSyncPathKey(a.path) < cloudSyncPathKey(b.path) ? -1 : 1
       )
       const slice = all.slice((page - 1) * perPage, page * perPage)
-      const data: CloudSyncManifestItem[] = []
-      for (const item of slice) {
+      const data = await mapLimit(slice, concurrency, async (item) => {
         const entry = manifestItem(item)
         if (manifestOptions.includeContent) entry.content = await contentOf(vaultId, item)
-        data.push(entry)
-      }
+        return entry
+      })
       return {
         data,
         cursor: state.sequence,
@@ -589,32 +623,36 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
 
     async changes(vaultId, after, limit = DEFAULT_CHANGE_LIMIT) {
       const max = Math.min(Math.max(1, limit), MAX_CHANGE_LIMIT)
-      const out: CloudSyncChange[] = []
+      // Pick the page from the log first (each change records its byte
+      // length), then fetch its files' bytes several at a time.
+      const picked: S3SyncLogChange[] = []
       let cursor = after
       let budget = 0
       let more = false
       outer: for (const record of await recordsAfter(vaultId, after)) {
         for (const change of record.changes) {
           if (change.sequence <= after) continue
-          if (out.length >= max) { more = true; break outer }
-          const entry: CloudSyncChange = {
-            sequence: change.sequence,
-            item_id: change.item_id,
-            type: change.type,
-            path: change.path,
-            previous_path: change.previous_path,
-            revision: change.revision
-          }
+          if (picked.length >= max) { more = true; break outer }
           if (change.type === 'upsert') {
-            const content = contentFromBytes(change, await readBlob(vaultId, change.sha256))
-            if (out.length > 0 && budget + content.byte_length > CHANGES_PAGE_BYTES) { more = true; break outer }
-            budget += content.byte_length
-            entry.content = content
+            if (picked.length > 0 && budget + change.byte_length > CHANGES_PAGE_BYTES) { more = true; break outer }
+            budget += change.byte_length
           }
-          out.push(entry)
+          picked.push(change)
           cursor = change.sequence
         }
       }
+      const out = await mapLimit(picked, concurrency, async (change): Promise<CloudSyncChange> => {
+        const entry: CloudSyncChange = {
+          sequence: change.sequence,
+          item_id: change.item_id,
+          type: change.type,
+          path: change.path,
+          previous_path: change.previous_path,
+          revision: change.revision
+        }
+        if (change.type === 'upsert') entry.content = contentFromBytes(change, await readBlob(vaultId, change.sha256))
+        return entry
+      })
       return { data: out, cursor, has_more: more }
     },
 

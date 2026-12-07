@@ -544,3 +544,131 @@ describe('S3 sync with the sync engine', () => {
     expect(result.conflicts.length + result.localConflicts.length + result.pendingConflicts.length).toBeGreaterThan(0)
   })
 })
+
+/**
+ * A bucket behind a fake `fetch`, keyed like S3 (virtual-hosted paths,
+ * ListObjectsV2, If-None-Match), so the HTTP client's retries run against
+ * real request shapes. `fault` may drop a request before or after the
+ * bucket handles it.
+ */
+function bucketFetch(fault: (request: { method: string; key: string | null; attempt: number }) => 'before' | 'after' | 503 | null) {
+  const objects = new Map<string, Uint8Array>()
+  const attempts = new Map<string, number>()
+  let inFlight = 0
+  let maxInFlight = 0
+  const fetchImplementation = (async (url: string, init: RequestInit) => {
+    inFlight++
+    maxInFlight = Math.max(maxInFlight, inFlight)
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      const parsed = new URL(url)
+      const method = (init.method ?? 'GET').toUpperCase()
+      const key = parsed.pathname.length > 1 ? decodeURIComponent(parsed.pathname.slice(1)) : null
+      const id = `${method} ${key ?? parsed.search}`
+      const attempt = attempts.get(id) ?? 0
+      attempts.set(id, attempt + 1)
+      const failure = fault({ method, key, attempt })
+      if (failure === 'before') throw new Error('The request timed out.')
+      if (failure === 503) return new Response('<Error><Code>SlowDown</Code></Error>', { status: 503 })
+      let response: Response
+      if (method === 'PUT' && key) {
+        const headers = init.headers as Record<string, string>
+        if (headers['if-none-match'] === '*' && objects.has(key)) {
+          response = new Response('<Error><Code>PreconditionFailed</Code></Error>', { status: 412 })
+        } else {
+          objects.set(key, new Uint8Array(init.body as ArrayBuffer))
+          response = new Response(null, { status: 200, headers: { etag: '"1"' } })
+        }
+      } else if (key) {
+        const found = objects.get(key)
+        response = found ? new Response(found.slice(), { status: 200 }) : new Response('', { status: 404 })
+      } else {
+        const prefix = parsed.searchParams.get('prefix') ?? ''
+        const startAfter = parsed.searchParams.get('start-after') ?? ''
+        const keys = [...objects.keys()].filter((k) => k.startsWith(prefix) && k > startAfter).sort()
+        response = new Response(
+          `<ListBucketResult><IsTruncated>false</IsTruncated>${keys.map((k) => `<Contents><Key>${k}</Key></Contents>`).join('')}</ListBucketResult>`,
+          { status: 200 }
+        )
+      }
+      if (failure === 'after') throw new Error('The network connection was lost.')
+      return response
+    } finally {
+      inFlight--
+    }
+  }) as unknown as typeof fetch
+  return { objects, fetchImplementation, maxInFlight: () => maxInFlight }
+}
+
+function httpStore(fetchImplementation: typeof fetch, retryDelaysMs: readonly number[] = [0, 0, 0]) {
+  return createS3HttpObjectStore({
+    bucket: 'notes',
+    region: 'us-east-1',
+    credentials: { accessKeyId: 'AKID', secretAccessKey: 'secret' },
+    fetchImplementation,
+    retryDelaysMs
+  })
+}
+
+describe('S3 sync over an unsteady connection', () => {
+  it('sends a request again when no answer came or S3 said to slow down', async () => {
+    const bucket = bucketFetch(({ attempt, method }) => (attempt === 0 ? 'before' : attempt === 1 && method === 'GET' ? 503 : null))
+    const remote = createS3SyncRemote({ store: httpStore(bucket.fetchImplementation) })
+    await remote.mutate(VAULT, { mutations: [upsert('n1', 'a.md', 'one', null)] })
+    const changes = await remote.changes(VAULT, 0)
+    expect(changes.data.map((c) => c.content?.data)).toEqual(['one'])
+  })
+
+  it('gives up once the retries run out', async () => {
+    const bucket = bucketFetch(() => 'before')
+    const store = httpStore(bucket.fetchImplementation, [0, 0])
+    await expect(store.get('a')).rejects.toThrow('The request timed out.')
+  })
+
+  it('acknowledges a batch whose answer was lost after it landed, without writing it twice', async () => {
+    let dropped = false
+    const bucket = bucketFetch(({ method, key }) => {
+      if (method === 'PUT' && key?.includes('/log/') && !dropped) {
+        dropped = true
+        return 'after'
+      }
+      return null
+    })
+    const remote = createS3SyncRemote({ store: httpStore(bucket.fetchImplementation) })
+    const result = await remote.mutate(VAULT, { mutations: [upsert('n1', 'a.md', 'one', null)] })
+    expect(dropped).toBe(true)
+    expect(result.conflicts).toEqual([])
+    expect(result.acknowledged).toMatchObject([{ item_id: 'n1', revision: 1, sequence: 1 }])
+    expect([...bucket.objects.keys()].filter((k) => k.includes('/log/'))).toHaveLength(1)
+    const fresh = createS3SyncRemote({ store: httpStore(bucket.fetchImplementation) })
+    expect((await fresh.changes(VAULT, 0)).data).toHaveLength(1)
+  })
+
+  it('fetches and uploads many files a few at a time, keeping their order', async () => {
+    const bucket = bucketFetch(() => null)
+    const remote = createS3SyncRemote({ store: httpStore(bucket.fetchImplementation), concurrency: 4 })
+    const mutations = Array.from({ length: 30 }, (_, i) => upsert(`n${i}`, `n${String(i).padStart(2, '0')}.md`, `body ${i}`, null))
+    await remote.mutate(VAULT, { mutations })
+    expect(bucket.maxInFlight()).toBe(4)
+
+    const reader = createS3SyncRemote({ store: httpStore(bucket.fetchImplementation), concurrency: 4 })
+    const changes = await reader.changes(VAULT, 0)
+    expect(changes.data.map((c) => c.content?.data)).toEqual(mutations.map((_, i) => `body ${i}`))
+    const manifest = await reader.manifest(VAULT, { includeContent: true })
+    expect(manifest.data.map((item) => item.content?.data)).toEqual(mutations.map((_, i) => `body ${i}`))
+  })
+
+  it('still ends a page of changes at the byte budget', async () => {
+    const remote = createS3SyncRemote({ store: createMemoryS3ObjectStore() })
+    const big = 'x'.repeat(5 * 1024 * 1024)
+    await remote.mutate(VAULT, { mutations: [upsert('a', 'a.md', big, null)] })
+    await remote.mutate(VAULT, { mutations: [upsert('b', 'b.md', big + 'y', null)] })
+    await remote.mutate(VAULT, { mutations: [upsert('c', 'c.md', 'small', null)] })
+    const first = await remote.changes(VAULT, 0)
+    expect(first.data.map((c) => c.item_id)).toEqual(['a'])
+    expect(first.has_more).toBe(true)
+    const second = await remote.changes(VAULT, first.cursor)
+    expect(second.data.map((c) => c.item_id)).toEqual(['b', 'c'])
+    expect(second.has_more).toBe(false)
+  })
+})

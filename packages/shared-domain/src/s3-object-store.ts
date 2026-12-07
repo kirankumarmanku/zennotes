@@ -11,6 +11,8 @@
  * S3-compatible service must too, or sync on it is not safe.
  */
 
+import { CLOUD_TRANSPORT_RETRY_DELAYS_MS, cloudTransportRetryDelayMs } from './cloud-sync-stall'
+
 export interface S3StoredObject {
   body: Uint8Array
   etag: string
@@ -75,7 +77,19 @@ export interface S3HttpObjectStoreOptions {
   fetchImplementation?: typeof fetch
   /** For tests: the signing time. */
   now?: () => Date
+  /**
+   * The wait before each new attempt at a request that got no answer, or a
+   * 500, 502, 503 or 504. Defaults to Cloud's schedule (about 1, 4 and 15
+   * seconds); tests pass zeros.
+   */
+  retryDelaysMs?: readonly number[]
 }
+
+/**
+ * S3 answers these when it is briefly unable to (InternalError, SlowDown);
+ * its own SDKs retry them, and so does this client.
+ */
+const RETRYABLE_STATUSES = new Set([500, 502, 503, 504])
 
 const encoder = new TextEncoder()
 const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
@@ -197,11 +211,53 @@ export function createS3HttpObjectStore(options: S3HttpObjectStoreOptions): S3Ob
     return typeof options.credentials === 'function' ? options.credentials() : options.credentials
   }
 
+  const retryDelays = options.retryDelaysMs ?? CLOUD_TRANSPORT_RETRY_DELAYS_MS
+  const pause = (milliseconds: number) =>
+    milliseconds > 0 ? new Promise<void>((resolve) => setTimeout(resolve, milliseconds)) : Promise.resolve()
+
+  /**
+   * One request, sent again when no answer came (a phone's request that
+   * timed out or lost its connection, a dropped socket) or S3 answered that it
+   * could not serve it just now. Every call sync makes is safe to repeat: a
+   * GET or LIST reads; a PUT writes the same bytes to the same key, and a
+   * conditional PUT whose first try did land comes back 412, which sync
+   * already reads as "that key is taken" and re-checks against the bucket.
+   * Without this, one dropped request out of the hundreds a large vault
+   * needs failed the whole sync.
+   */
   async function send(
     method: 'GET' | 'PUT',
     key: string | null,
     init: { query?: Record<string, string>; body?: Uint8Array; headers?: Record<string, string> } = {}
   ): Promise<Response> {
+    for (let attempt = 0; ; attempt++) {
+      const { url, request } = await signedRequest(method, key, init)
+      let response: Response
+      try {
+        response = await fetchImpl(url, request)
+      } catch (error) {
+        const delay = cloudTransportRetryDelayMs(attempt, retryDelays)
+        if (delay === null) throw error
+        await pause(delay)
+        continue
+      }
+      if (RETRYABLE_STATUSES.has(response.status)) {
+        const delay = cloudTransportRetryDelayMs(attempt, retryDelays)
+        if (delay !== null) {
+          await response.body?.cancel().catch(() => undefined)
+          await pause(delay)
+          continue
+        }
+      }
+      return response
+    }
+  }
+
+  async function signedRequest(
+    method: 'GET' | 'PUT',
+    key: string | null,
+    init: { query?: Record<string, string>; body?: Uint8Array; headers?: Record<string, string> } = {}
+  ): Promise<{ url: string; request: RequestInit }> {
     const objectPath = key === null ? '' : '/' + sigV4Encode(key, true)
     const path = (pathStyle ? `${basePath}/${sigV4Encode(options.bucket)}` : basePath) + objectPath || '/'
     const payloadSha256 = init.body ? await sha256Hex(init.body) : EMPTY_SHA256
@@ -227,11 +283,14 @@ export function createS3HttpObjectStore(options: S3HttpObjectStoreOptions): S3Ob
       .join('&')
     const requestHeaders = { ...headers, authorization }
     delete (requestHeaders as Record<string, string | undefined>).host
-    return fetchImpl(url.toString().split('?')[0] + (search ? `?${search}` : ''), {
-      method,
-      headers: requestHeaders,
-      body: init.body ? asBuffer(init.body) : undefined
-    })
+    return {
+      url: url.toString().split('?')[0] + (search ? `?${search}` : ''),
+      request: {
+        method,
+        headers: requestHeaders,
+        body: init.body ? asBuffer(init.body) : undefined
+      } satisfies RequestInit
+    }
   }
 
   async function failure(response: Response, key: string): Promise<S3RequestError> {
