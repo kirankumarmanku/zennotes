@@ -595,10 +595,22 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
   }
 
   return {
+    itemContentConcurrency: concurrency,
+
     reset() {
       states.clear()
       logKeys.clear()
       uploaded.clear()
+    },
+
+    async pendingDownloads(vaultId, after) {
+      let count = 0
+      for (const record of await recordsAfter(vaultId, after)) {
+        for (const change of record.changes) {
+          if (change.sequence > after && change.type === 'upsert') count++
+        }
+      }
+      return count
     },
 
     async manifest(vaultId, manifestOptions = {}): Promise<CloudSyncManifestResponse> {
@@ -687,7 +699,12 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
     },
 
     async revision(vaultId, itemId, revision): Promise<CloudSyncRevisionResponse> {
-      const state = await refresh(vaultId)
+      // A revision's bytes never change once written, so an index this run
+      // already holds answers without listing the log again: a first sync
+      // asks for every missing file this way, and a LIST per file doubled
+      // its requests.
+      const known = states.get(vaultId)?.items.get(itemId)
+      const state = known && known.revision === revision ? states.get(vaultId)! : await refresh(vaultId)
       const current = state.items.get(itemId)
       if (current && current.revision === revision) {
         return {

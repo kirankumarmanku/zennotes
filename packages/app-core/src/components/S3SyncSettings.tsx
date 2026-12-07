@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type {
   S3SyncConflictChoice,
+  S3SyncProgress,
   S3SyncSettingsInput,
   S3SyncStatus
 } from '@zennotes/bridge-contract/s3-sync'
@@ -38,6 +39,17 @@ function errorText(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error)
   // Electron prefixes rejected invoke errors with the channel.
   return raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+}
+
+/** How often the page asks for a running sync's file count. */
+export const S3_SYNC_PROGRESS_POLL_MS = 1_000
+
+/** "Receiving files: 120 of 1,840." for a running sync, or null before files move. */
+export function s3SyncProgressText(progress: S3SyncProgress | null | undefined): string | null {
+  if (!progress || progress.total <= 0) return null
+  const count = (n: number) => n.toLocaleString()
+  const verb = progress.stage === 'sending' ? 'Sending' : 'Receiving'
+  return `${verb} files: ${count(progress.done)} of ${count(progress.total)}.`
 }
 
 function notes(count: number): string {
@@ -105,6 +117,18 @@ export function S3SyncSettings({ localVaultName }: { localVaultName: string }): 
       }),
     [refresh]
   )
+
+  // While a run is going, here or on its own, show how many files it has
+  // moved so far: a large vault's first sync can take a while.
+  const syncing = busy !== null || status?.syncing === true
+  useEffect(() => {
+    if (!syncing) return
+    const timer = window.setInterval(() => {
+      void refresh(false).catch(() => undefined)
+    }, S3_SYNC_PROGRESS_POLL_MS)
+    return () => window.clearInterval(timer)
+  }, [syncing, refresh])
+  const progressText = syncing ? s3SyncProgressText(status?.progress) : null
 
   const run = async (label: string, task: () => Promise<Message>): Promise<void> => {
     if (busy) return
@@ -247,7 +271,8 @@ export function S3SyncSettings({ localVaultName }: { localVaultName: string }): 
 
       <div role="status" aria-live="polite"
         className={`text-xs leading-5 ${message?.tone === 'error' ? 'text-[color:rgb(var(--z-red))]' : 'text-ink-700'}`}>
-        {busy ??
+        {(busy && progressText ? `${busy} ${progressText}` : busy) ??
+          (progressText ? `Syncing… ${progressText}` : null) ??
           message?.text ??
           (status?.lastError
             ? status.lastError

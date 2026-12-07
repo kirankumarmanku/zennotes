@@ -110,6 +110,26 @@ export interface CloudSyncRemote {
   }>
   mutate(vaultId: string, body: CloudSyncMutationRequest): Promise<CloudSyncMutationResponse>
   revision?(vaultId: string, itemId: string, revision: number, options?: CloudSyncContentRequestOptions): Promise<CloudSyncRevisionResponse>
+  /**
+   * How many files' bytes the change feed holds after `after`, for a
+   * "received N of M" count. A remote that cannot tell cheaply leaves it out.
+   */
+  pendingDownloads?(vaultId: string, after: number): Promise<number>
+  /**
+   * Fetch a first sync's missing files one by one, this many at a time,
+   * instead of whole manifest pages with every file's bytes. For a remote
+   * whose per-file reads are cheap and whose pages would re-send files this
+   * device already has (S3).
+   */
+  readonly itemContentConcurrency?: number
+}
+
+/** How far a sync run has got moving files, for a "N of M" line. */
+export interface CloudSyncProgress {
+  /** `receiving`: files coming from the remote; `sending`: files going up. */
+  stage: 'receiving' | 'sending'
+  done: number
+  total: number
 }
 
 export interface CloudSyncRepository {
@@ -199,6 +219,8 @@ export interface CloudSyncCoordinatorOptions {
    * own.
    */
   pullOnly?: boolean
+  /** Called as files arrive or go up. Never stops a run by throwing. */
+  onProgress?: (progress: CloudSyncProgress) => void
 }
 
 export interface CloudSyncRunResult {
@@ -233,6 +255,15 @@ export class CloudSyncCoordinator {
     private readonly ids: CloudSyncIdSource,
     private readonly options: CloudSyncCoordinatorOptions = {}
   ) {}
+
+  private reportProgress(stage: CloudSyncProgress['stage'], done: number, total: number): void {
+    if (total <= 0 || !this.options.onProgress) return
+    try {
+      this.options.onProgress({ stage, done: Math.min(done, total), total })
+    } catch {
+      // A progress line must never stop a sync.
+    }
+  }
 
   private get remoteName(): string {
     return this.options.remoteName ?? 'Cloud'
@@ -711,6 +742,9 @@ export class CloudSyncCoordinator {
     let deleted = false
 
     const batches = mutationBatches([...writes, ...deletes])
+    const sendingTotal = writes.filter((mutation) => mutation.type === 'upsert').length
+    let sendingDone = 0
+    this.reportProgress('sending', 0, sendingTotal)
     for (let index = 0; index < batches.length; index += 1) {
       let batch = withoutKeptDeletes(batches[index].mutations)
       while (batch.mutations.length > 0) {
@@ -719,6 +753,8 @@ export class CloudSyncCoordinator {
         let refusalDetail = ''
         try {
           response = await this.remote.mutate(this.vaultId, batch)
+          sendingDone += batch.mutations.filter((mutation) => mutation.type === 'upsert').length
+          this.reportProgress('sending', sendingDone, sendingTotal)
         } catch (error) {
           // One path Cloud will not take used to fail the run before anything
           // was saved, so every later run failed on it too (#1004). The rest
@@ -1017,6 +1053,11 @@ export class CloudSyncCoordinator {
     const changes: CloudSyncChange[] = []
     const pages: Array<{ after: number; start: number; end: number }> = []
     let after = state.cursor
+    const receivingTotal = this.remote.pendingDownloads
+      ? await this.remote.pendingDownloads(this.vaultId, after).catch(() => 0)
+      : 0
+    let receivingDone = 0
+    this.reportProgress('receiving', 0, receivingTotal)
 
     for (;;) {
       // Coalescing needs the entire history's metadata, never its file bodies.
@@ -1035,6 +1076,8 @@ export class CloudSyncCoordinator {
           throw cloudProtocolError('Reference-mode change feed returned an upsert without content or a reference.')
         }
       }
+      receivingDone += response.data.filter((change) => change.content).length
+      this.reportProgress('receiving', receivingDone, receivingTotal)
       pages.push({ after, start: changes.length, end: changes.length + response.data.length })
       for (const change of response.data) {
         if (this.referencesEnabled && change.content) {
@@ -1760,8 +1803,14 @@ export class CloudSyncCoordinator {
       pageSize: MANIFEST_PAGE_SIZE,
       contentBytes: Math.min(budget, BOOTSTRAP_BULK_RESPONSE_LIMIT_BYTES)
     }
+    const total = manifest.items.filter(needsBytes).length
+    let done = 0
+    this.reportProgress('receiving', 0, total)
     for (let offset = 0; offset < manifest.items.length; offset += MANIFEST_PAGE_SIZE) {
-      yield* this.bootstrapPage(manifest, needsBytes, offset, MANIFEST_PAGE_SIZE, limits)
+      for await (const item of this.bootstrapPage(manifest, needsBytes, offset, MANIFEST_PAGE_SIZE, limits)) {
+        yield item
+        this.reportProgress('receiving', ++done, total)
+      }
     }
   }
 
@@ -1775,6 +1824,27 @@ export class CloudSyncCoordinator {
     const items = manifest.items.slice(offset, offset + pageSize)
     const needed = items.filter(needsBytes)
     if (needed.length === 0) return
+    const itemConcurrency = this.remote.itemContentConcurrency ?? 0
+    if (itemConcurrency > 1 && !this.referencesEnabled && this.remote.revision) {
+      // A few files in flight at once, landed in manifest order, holding no
+      // more than two rounds of them in memory.
+      const chunk = itemConcurrency * 2
+      for (let start = 0; start < needed.length; start += chunk) {
+        const slice = needed.slice(start, start + chunk)
+        const hydrated: CloudSyncManifestItem[] = new Array(slice.length)
+        let next = 0
+        await Promise.all(
+          Array.from({ length: Math.min(itemConcurrency, slice.length) }, async () => {
+            while (next < slice.length) {
+              const index = next++
+              hydrated[index] = await this.hydrateManifestItem(slice[index])
+            }
+          })
+        )
+        for (const item of hydrated) yield item
+      }
+      return
+    }
     if (
       (!this.referencesEnabled && !this.remote.revision) ||
       needed.every((item) => item.content) ||

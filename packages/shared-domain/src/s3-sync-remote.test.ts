@@ -672,3 +672,74 @@ describe('S3 sync over an unsteady connection', () => {
     expect(second.has_more).toBe(false)
   })
 })
+
+describe('S3 sync progress', () => {
+  /** A memory bucket that counts reads in flight at once. */
+  function countingStore() {
+    const inner = createMemoryS3ObjectStore()
+    let inFlight = 0
+    let maxReads = 0
+    let reads = 0
+    const store: S3ObjectStore = {
+      async get(key) {
+        reads++
+        inFlight++
+        maxReads = Math.max(maxReads, inFlight)
+        await new Promise((resolve) => setTimeout(resolve, 1))
+        try {
+          return await inner.get(key)
+        } finally {
+          inFlight--
+        }
+      },
+      put: (key, body, options) => inner.put(key, body, options),
+      list: (prefix, options) => inner.list(prefix, options)
+    }
+    return { store, maxReads: () => maxReads, reads: () => reads }
+  }
+
+  function progressDevice(store: S3ObjectStore, name: string) {
+    const files = folder()
+    const seen: Array<{ stage: string; done: number; total: number }> = []
+    const coordinator = new CloudSyncCoordinator(VAULT, createS3SyncRemote({ store, concurrency: 4 }), files, stateStore(), deviceIds(name), {
+      remoteName: 'S3',
+      serviceName: 'your S3 bucket',
+      pathFits: () => true,
+      onProgress: (progress) => seen.push({ ...progress })
+    })
+    return { files: files.files, seen, sync: () => coordinator.sync() }
+  }
+
+  it('counts files sent and received, and fetches a first sync a few at a time', async () => {
+    const bucket = countingStore()
+    const laptop = progressDevice(bucket.store, 'laptop')
+    for (let i = 0; i < 40; i++) laptop.files.set(`n${String(i).padStart(2, '0')}.md`, `note ${i}`)
+    await laptop.sync()
+    const sent = laptop.seen.filter((p) => p.stage === 'sending')
+    expect(sent.at(0)).toEqual({ stage: 'sending', done: 0, total: 40 })
+    expect(sent.at(-1)).toEqual({ stage: 'sending', done: 40, total: 40 })
+
+    const phone = progressDevice(bucket.store, 'phone')
+    phone.files.set('n00.md', 'note 0')
+    phone.files.set('n01.md', 'note 1')
+    const readsBefore = bucket.reads()
+    await phone.sync()
+    expect(phone.files.size).toBe(40)
+    expect(phone.files.get('n39.md')).toBe('note 39')
+    const received = phone.seen.filter((p) => p.stage === 'receiving')
+    expect(received.at(0)).toEqual({ stage: 'receiving', done: 0, total: 38 })
+    expect(received.at(-1)).toEqual({ stage: 'receiving', done: 38, total: 38 })
+    expect(bucket.maxReads()).toBe(4)
+    // One read per missing file, not the files the phone already had.
+    expect(bucket.reads() - readsBefore).toBeLessThan(38 + 10)
+
+    for (let i = 40; i < 43; i++) laptop.files.set(`n${i}.md`, `note ${i}`)
+    await laptop.sync()
+    phone.seen.length = 0
+    await phone.sync()
+    expect(phone.files.get('n42.md')).toBe('note 42')
+    const later = phone.seen.filter((p) => p.stage === 'receiving')
+    expect(later.at(0)).toEqual({ stage: 'receiving', done: 0, total: 3 })
+    expect(later.at(-1)).toEqual({ stage: 'receiving', done: 3, total: 3 })
+  })
+})

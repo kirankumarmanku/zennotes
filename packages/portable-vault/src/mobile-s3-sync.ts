@@ -126,7 +126,7 @@ function hostService(): S3SyncHostService {
       if (!local) throw new Error('Open the vault again to sync it with S3.')
       return mobileVaultFiles(local)
     },
-    createCoordinator({ vault, settings, remote, name }) {
+    createCoordinator({ vault, settings, remote, name, onProgress }) {
       const local = vaults.get(vault.key)
       if (!local) throw new Error('Open the vault again to sync it with S3.')
       const changes = trackCloudSyncChanges(syncFileSystem(local), () => local.rescan())
@@ -137,7 +137,7 @@ function hostService(): S3SyncHostService {
         new PortableCloudSyncRepository(changes.fs),
         stateStore(vault),
         { itemId: randomUUID, operationId: randomUUID },
-        { remoteName: name, serviceName: name, pathFits: () => true }
+        { remoteName: name, serviceName: name, pathFits: () => true, onProgress }
       )
     }
   })

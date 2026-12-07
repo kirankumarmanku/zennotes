@@ -57,6 +57,15 @@ export interface S3SyncStatus {
   device?: string
   /** Once notes the older Zotly app left in the bucket were brought in. */
   legacyImport?: S3SyncLegacyImportStatus | null
+  /** While a run moves files: how many of how many, so far. */
+  progress?: S3SyncProgress | null
+}
+
+/** A running sync's file count: `receiving` from the bucket, `sending` to it. */
+export interface S3SyncProgress {
+  stage: 'receiving' | 'sending'
+  done: number
+  total: number
 }
 
 export interface S3SyncLegacyImportStatus {

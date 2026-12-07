@@ -10,7 +10,7 @@ import type {
   S3SyncSettingsInput,
   S3SyncStatus
 } from '@zennotes/bridge-contract/s3-sync'
-import type { CloudSyncCoordinator, CloudSyncRemote } from './cloud-sync-coordinator'
+import type { CloudSyncCoordinator, CloudSyncProgress, CloudSyncRemote } from './cloud-sync-coordinator'
 import type { CloudSyncState } from './cloud-sync-engine'
 import {
   createS3HttpObjectStore,
@@ -135,6 +135,8 @@ export interface S3SyncHostServiceDependencies {
     settings: S3SyncVaultSettings
     remote: CloudSyncRemote
     name: string
+    /** Pass to the coordinator's `onProgress`, for the settings' "N of M". */
+    onProgress: (progress: CloudSyncProgress) => void
   }): CloudSyncCoordinator | Promise<CloudSyncCoordinator>
   /** Defaults to signed requests over `fetch` (or `fetchImplementation`).
    *  Tests pass an in-memory bucket. */
@@ -178,6 +180,7 @@ export class S3SyncInputError extends Error {
 
 export class S3SyncHostService {
   private readonly runs = new Map<string, Promise<S3SyncRunResult>>()
+  private readonly progress = new Map<string, CloudSyncProgress>()
   private readonly imported = new Map<string, S3SyncLegacyImport>()
   private readonly operations = new Map<string, Promise<unknown>>()
   private settingsWrite: Promise<unknown> = Promise.resolve()
@@ -226,6 +229,7 @@ export class S3SyncHostService {
       lastSyncedAt: settings?.lastSyncedAt ?? null,
       lastError: settings?.lastError ?? null,
       syncing: this.runs.has(vault.key),
+      progress: this.runs.has(vault.key) ? (this.progress.get(vault.key) ?? null) : null,
       conflicts,
       legacyImport: settings?.legacyImport
         ? {
@@ -340,6 +344,7 @@ export class S3SyncHostService {
       })
       .finally(() => {
         this.runs.delete(vault.key)
+        this.progress.delete(vault.key)
         this.imported.delete(vault.key)
       })
     this.runs.set(vault.key, running)
@@ -556,7 +561,13 @@ export class S3SyncHostService {
       prefix: settings.prefix,
       ...(this.dependencies.resolveContent ? { resolveContent: this.dependencies.resolveContent } : {})
     })
-    return await this.dependencies.createCoordinator({ vault, settings, remote, name: `S3 (${settings.bucket})` })
+    return await this.dependencies.createCoordinator({
+      vault,
+      settings,
+      remote,
+      name: `S3 (${settings.bucket})`,
+      onProgress: (progress) => this.progress.set(vault.key, { ...progress })
+    })
   }
 
   private async requireSettings(vault: S3SyncVaultRef): Promise<S3SyncVaultSettings> {

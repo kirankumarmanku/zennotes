@@ -96,13 +96,13 @@ export class S3SyncService {
           await fs.rm(path.join(storage, vault.key), { recursive: true, force: true })
         }
       },
-      createCoordinator: ({ vault, settings, remote, name }) =>
+      createCoordinator: ({ vault, settings, remote, name, onProgress }) =>
         createDesktopCloudSyncCoordinator({
           root: vault.root,
           stateDirectory: stateDirectory(vault),
           vaultId: settings.vaultId,
           remote,
-          coordinator: { remoteName: name, serviceName: name, pathFits: () => true }
+          coordinator: { remoteName: name, serviceName: name, pathFits: () => true, onProgress }
         })
     })
   }
