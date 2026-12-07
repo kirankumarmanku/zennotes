@@ -388,7 +388,7 @@ function isStagingNative(native: CloudSyncNativeFiles): native is CloudSyncNativ
     .every((method) => typeof (native as Record<string, unknown>)[method] === 'function')
 }
 
-function itemFromCache(path: string, cached: ScanCacheEntry): CloudSyncLocalItem {
+export function itemFromCache(path: string, cached: ScanCacheEntry): CloudSyncLocalItem {
   const content = {
     encoding: cached.kind === 'text' ? 'utf8' : 'base64',
     sha256: cached.sha256,
@@ -406,7 +406,7 @@ function itemFromCache(path: string, cached: ScanCacheEntry): CloudSyncLocalItem
   return { path, kind: cached.kind, content }
 }
 
-function trackedShaByPath(state: CloudSyncState | null): Map<string, string> {
+export function trackedShaByPath(state: CloudSyncState | null): Map<string, string> {
   const out = new Map<string, string>()
   if (!state || state.version !== 1 || !state.items) return out
   for (const item of Object.values(state.items)) {
@@ -431,12 +431,12 @@ function trackedShaByPath(state: CloudSyncState | null): Map<string, string> {
   return out
 }
 
-function validFingerprint(entry: { mtime?: number; size?: number }): boolean {
+export function validFingerprint(entry: { mtime?: number; size?: number }): boolean {
   return typeof entry.mtime === 'number' && Number.isFinite(entry.mtime) && entry.mtime > 0 &&
     typeof entry.size === 'number' && Number.isSafeInteger(entry.size) && entry.size >= 0
 }
 
-function normalizeScanCache(raw: unknown): ScanCache {
+export function normalizeScanCache(raw: unknown): ScanCache {
   if (!raw || typeof raw !== 'object') return {}
   const out: ScanCache = {}
   for (const [path, value] of Object.entries(raw as Record<string, unknown>)) {

@@ -87,6 +87,86 @@ describe('mobile S3 sync', () => {
     assert.notEqual(status.lastSyncedAt, null)
   })
 
+  describe('the minute-by-minute run reads only files that changed', () => {
+    const reads = (vault: PortableVault<MemoryVaultFileSystem>) => vault.fs.calls.get('readBase64') ?? 0
+
+    it('a run with nothing new reads no file', async () => {
+      const phone = device('iPhone', 'phone/vault')
+      for (let index = 0; index < 20; index += 1) phone.vault.fs.put(`inbox/note-${index}.md`, `note ${index}\n`)
+      phone.vault.fs.put('assets/photo.png', new Uint8Array([137, 80, 78, 71, 1, 2, 3]))
+      await saveMobileS3Sync(phone.vault, input)
+      // One more run seeds the cache against the state the first run saved.
+      await syncMobileS3Vault(phone.vault)
+
+      const before = reads(phone.vault)
+      const result = await syncMobileS3Vault(phone.vault)
+      assert.deepEqual([result.pulled, result.pushed], [0, 0])
+      assert.equal(reads(phone.vault), before)
+    })
+
+    it('reads and sends a note edited on the phone, and only that one', async () => {
+      const phone = device('iPhone', 'phone/vault')
+      phone.vault.fs.put('inbox/a.md', 'a\n')
+      phone.vault.fs.put('inbox/b.md', 'b\n')
+      await saveMobileS3Sync(phone.vault, input)
+      await syncMobileS3Vault(phone.vault)
+
+      await phone.vault.fs.writeText('inbox/a.md', 'a, edited\n')
+      const before = reads(phone.vault)
+      const result = await syncMobileS3Vault(phone.vault)
+      assert.equal(result.pushed, 1)
+      assert.equal(reads(phone.vault) - before, 1)
+
+      const mac = device('computer', 'mac/vault')
+      await saveMobileS3Sync(mac.vault, input)
+      assert.equal(await mac.vault.fs.readText('inbox/a.md'), 'a, edited\n')
+      assert.equal(await mac.vault.fs.readText('inbox/b.md'), 'b\n')
+    })
+
+    it('takes another device’s edit to a note the phone skipped', async () => {
+      const phone = device('iPhone', 'phone/vault')
+      phone.vault.fs.put('inbox/a.md', 'from the phone\n')
+      await saveMobileS3Sync(phone.vault, input)
+      await syncMobileS3Vault(phone.vault)
+
+      const mac = device('computer', 'mac/vault')
+      await saveMobileS3Sync(mac.vault, input)
+      await mac.vault.fs.writeText('inbox/a.md', 'edited on the Mac\n')
+      await syncMobileS3Vault(mac.vault)
+
+      installTestHost({ shell: { deviceWord: 'iPhone' }, storage: phone.host.storage, secrets: phone.host.secrets })
+      configureMobileS3Sync({ createStore: () => bucket })
+      const back = await syncMobileS3Vault(phone.vault)
+      assert.equal(back.pulled, 1)
+      assert.equal(await phone.vault.fs.readText('inbox/a.md'), 'edited on the Mac\n')
+      // And the run after it has nothing to read or send.
+      await syncMobileS3Vault(phone.vault)
+      const before = reads(phone.vault)
+      const quiet = await syncMobileS3Vault(phone.vault)
+      assert.deepEqual([quiet.pulled, quiet.pushed], [0, 0])
+      assert.equal(reads(phone.vault), before)
+    })
+
+    it('a phone edit and a Mac edit to the same note still wait for a choice', async () => {
+      const phone = device('iPhone', 'phone/vault')
+      phone.vault.fs.put('inbox/a.md', 'start\n')
+      await saveMobileS3Sync(phone.vault, input)
+      await syncMobileS3Vault(phone.vault)
+
+      const mac = device('computer', 'mac/vault')
+      await saveMobileS3Sync(mac.vault, input)
+      await mac.vault.fs.writeText('inbox/a.md', 'the Mac says\n')
+      await syncMobileS3Vault(mac.vault)
+
+      installTestHost({ shell: { deviceWord: 'iPhone' }, storage: phone.host.storage, secrets: phone.host.secrets })
+      configureMobileS3Sync({ createStore: () => bucket })
+      await phone.vault.fs.writeText('inbox/a.md', 'the phone says\n')
+      const result = await syncMobileS3Vault(phone.vault)
+      assert.equal(result.conflicts, 1)
+      assert.equal(await phone.vault.fs.readText('inbox/a.md'), 'the phone says\n')
+    })
+  })
+
   it('disconnect forgets the secret and the engine state but leaves the bucket', async () => {
     const phone = device('iPhone', 'phone/vault')
     phone.vault.fs.put('a.md', 'a\n')

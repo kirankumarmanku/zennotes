@@ -563,7 +563,9 @@ export class PortableCloudSyncRepository implements CloudSyncRepository {
     return this.readItem(path)
   }
 
-  private async readItem(path: string): Promise<CloudSyncLocalItem> {
+  /** The file's bytes as scan() reads them. Protected for a host's scan
+   *  cache (the phones' S3 sync), which reads only files that changed. */
+  protected async readItem(path: string): Promise<CloudSyncLocalItem> {
     if (this.fs.readItem) return this.fs.readItem(path)
     const bytes = base64ToBytes(await this.fs.readBase64(path))
     const text = decodeText(path, bytes)

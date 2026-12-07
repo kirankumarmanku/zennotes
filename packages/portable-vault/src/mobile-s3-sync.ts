@@ -1,10 +1,7 @@
 import type { S3SyncConflictChoice, S3SyncRunResult, S3SyncSettingsInput, S3SyncStatus } from '@zennotes/bridge-contract/s3-sync'
 import { CloudSyncCoordinator, type CloudSyncStateStore } from '@zennotes/shared-domain/cloud-sync-coordinator'
 import type { CloudSyncState } from '@zennotes/shared-domain/cloud-sync-engine'
-import {
-  PortableCloudSyncRepository,
-  type PortableCloudSyncFileSystem
-} from '@zennotes/shared-domain/cloud-sync-portable-filesystem'
+import type { PortableCloudSyncFileSystem } from '@zennotes/shared-domain/cloud-sync-portable-filesystem'
 import type { S3ObjectStore } from '@zennotes/shared-domain/s3-object-store'
 import {
   S3SyncHostService,
@@ -16,6 +13,7 @@ import {
 import { portableHost } from './host'
 import { createHostFetch } from './host-fetch'
 import { trackCloudSyncChanges } from './cloud-sync-refresh'
+import { S3ScanCachedRepository } from './mobile-s3-scan-cache'
 import { getMobileCloudVaultLink } from './mobile-cloud-sync'
 import type { PortableVault } from './vault-fs'
 import { randomUUID } from './uuid'
@@ -39,7 +37,9 @@ import { randomUUID } from './uuid'
  * Files go through the shared portable repository, which reads each file as
  * base64. The phones' native fast path hands out files above 5 MiB by
  * reference for Cloud's signed uploads, which a bucket of our own does not
- * have, so S3 reads every file's bytes.
+ * have, so S3 reads a file's bytes itself; a scan cache skips the files that
+ * have not changed since their last read, because auto sync scans the vault
+ * every minute (mobile-s3-scan-cache.ts).
  */
 
 const STORAGE_ROOT = 'zennotes-s3-sync'
@@ -105,7 +105,9 @@ function hostService(): S3SyncHostService {
       loadState: (vault, vaultId) => stateStore(vault).load(vaultId),
       async clearState(vault, vaultId) {
         // A vault points at one bucket vault at a time (save refuses a change).
-        if (vaultId) await portableHost().storage.remove(statePath(vault, vaultId))
+        if (!vaultId) return
+        await portableHost().storage.remove(statePath(vault, vaultId))
+        await portableHost().storage.remove(scanCachePath(vault, vaultId))
       }
     },
     async syncsElsewhere(vault) {
@@ -131,11 +133,20 @@ function hostService(): S3SyncHostService {
       if (!local) throw new Error('Open the vault again to sync it with S3.')
       const changes = trackCloudSyncChanges(syncFileSystem(local), () => local.rescan())
       refreshers.set(vault.key, changes.refresh)
+      const states = stateStore(vault)
       return new CloudSyncCoordinator(
         settings.vaultId,
         remote,
-        new PortableCloudSyncRepository(changes.fs),
-        stateStore(vault),
+        new S3ScanCachedRepository(changes.fs, local.fs, {
+          loadTracked: () => states.load(settings.vaultId),
+          loadCache: async () => {
+            const raw = await portableHost().storage.read(scanCachePath(vault, settings.vaultId))
+            return raw === null ? null : (JSON.parse(raw) as unknown)
+          },
+          saveCache: (cache) =>
+            portableHost().storage.write(scanCachePath(vault, settings.vaultId), JSON.stringify(cache))
+        }),
+        states,
         { itemId: randomUUID, operationId: randomUUID },
         { remoteName: name, serviceName: name, pathFits: () => true, onProgress }
       )
@@ -208,6 +219,12 @@ export function unavailableMobileS3SyncStatus(reason: string): S3SyncStatus {
 
 function statePath(vault: S3SyncVaultRef, vaultId: string): string {
   return `${STORAGE_ROOT}/states/${vault.key}/${encodeURIComponent(vaultId)}.json`
+}
+
+/** Each file's size, time and hash at its last full read, so a run reads
+ *  only files that changed since (mobile-s3-scan-cache.ts). */
+function scanCachePath(vault: S3SyncVaultRef, vaultId: string): string {
+  return `${STORAGE_ROOT}/scan-cache/${vault.key}/${encodeURIComponent(vaultId)}.json`
 }
 
 function stateStore(vault: S3SyncVaultRef): CloudSyncStateStore {
