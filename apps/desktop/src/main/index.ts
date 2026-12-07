@@ -392,6 +392,7 @@ import {
   installAppUpdate,
   scheduleBackgroundAppUpdateCheck,
 } from "./updater";
+import { showNativeNotification } from "./native-notification";
 import {
   createInstalledBundleGuard,
   replacedBundleDialog,
@@ -949,7 +950,7 @@ function showClipNotification(body: string, onClick?: () => void): void {
     onClick?.();
   });
   notification.on("close", release);
-  notification.show();
+  showNativeNotification(notification, release);
 }
 
 /** The workspace window a clip toast belongs in: the focused one, else the
@@ -1366,7 +1367,7 @@ function startTaskReminders(): void {
         openTaskReminder(target);
       });
       notification.on("close", release);
-      notification.show();
+      showNativeNotification(notification, release);
     },
     readState: () => fsp.readFile(statePath, "utf8").catch(() => null),
     writeState: (text) => writeFileAtomic(statePath, text),
