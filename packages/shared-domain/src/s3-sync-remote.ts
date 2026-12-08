@@ -424,6 +424,46 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
     return out
   }
 
+  /** A page of the change log after `after`: at most `limit` changes and,
+   *  past its first file, at most a page's worth of file bytes. `changes` and
+   *  `changeMetadata` cut the same pages, so a page listed without its bytes
+   *  can be fetched again with them. */
+  async function pickChanges(
+    vaultId: string,
+    after: number,
+    limit: number
+  ): Promise<{ picked: S3SyncLogChange[]; cursor: number; more: boolean }> {
+    const max = Math.min(Math.max(1, limit), MAX_CHANGE_LIMIT)
+    const picked: S3SyncLogChange[] = []
+    let cursor = after
+    let budget = 0
+    let more = false
+    outer: for (const record of await recordsAfter(vaultId, after)) {
+      for (const change of record.changes) {
+        if (change.sequence <= after) continue
+        if (picked.length >= max) { more = true; break outer }
+        if (change.type === 'upsert') {
+          if (picked.length > 0 && budget + change.byte_length > CHANGES_PAGE_BYTES) { more = true; break outer }
+          budget += change.byte_length
+        }
+        picked.push(change)
+        cursor = change.sequence
+      }
+    }
+    return { picked, cursor, more }
+  }
+
+  function changeEntry(change: S3SyncLogChange): CloudSyncChange {
+    return {
+      sequence: change.sequence,
+      item_id: change.item_id,
+      type: change.type,
+      path: change.path,
+      previous_path: change.previous_path,
+      revision: change.revision
+    }
+  }
+
   async function readBlob(vaultId: string, sha: string): Promise<Uint8Array> {
     const key = blobKey(vaultId, sha)
     const found = await store.get(key)
@@ -634,38 +674,36 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
     },
 
     async changes(vaultId, after, limit = DEFAULT_CHANGE_LIMIT) {
-      const max = Math.min(Math.max(1, limit), MAX_CHANGE_LIMIT)
       // Pick the page from the log first (each change records its byte
       // length), then fetch its files' bytes several at a time.
-      const picked: S3SyncLogChange[] = []
-      let cursor = after
-      let budget = 0
-      let more = false
-      outer: for (const record of await recordsAfter(vaultId, after)) {
-        for (const change of record.changes) {
-          if (change.sequence <= after) continue
-          if (picked.length >= max) { more = true; break outer }
-          if (change.type === 'upsert') {
-            if (picked.length > 0 && budget + change.byte_length > CHANGES_PAGE_BYTES) { more = true; break outer }
-            budget += change.byte_length
-          }
-          picked.push(change)
-          cursor = change.sequence
-        }
-      }
-      const out = await mapLimit(picked, concurrency, async (change): Promise<CloudSyncChange> => {
-        const entry: CloudSyncChange = {
-          sequence: change.sequence,
-          item_id: change.item_id,
-          type: change.type,
-          path: change.path,
-          previous_path: change.previous_path,
-          revision: change.revision
-        }
+      const page = await pickChanges(vaultId, after, limit)
+      const out = await mapLimit(page.picked, concurrency, async (change): Promise<CloudSyncChange> => {
+        const entry = changeEntry(change)
         if (change.type === 'upsert') entry.content = contentFromBytes(change, await readBlob(vaultId, change.sha256))
         return entry
       })
-      return { data: out, cursor, has_more: more }
+      return { data: out, cursor: page.cursor, has_more: page.more }
+    },
+
+    async changeMetadata(vaultId, after, limit = DEFAULT_CHANGE_LIMIT) {
+      // The same pages as `changes`, from the log alone: no file is read. An
+      // upsert names its bytes by reference, as the log recorded them.
+      const page = await pickChanges(vaultId, after, limit)
+      const data = page.picked.map((change): CloudSyncChange => {
+        const entry = changeEntry(change)
+        if (change.type === 'upsert') {
+          entry.content_ref = {
+            item_id: change.item_id,
+            revision: change.revision,
+            encoding: change.encoding as CloudSyncContentEncoding,
+            sha256: change.sha256,
+            byte_length: change.byte_length,
+            media_type: change.media_type
+          }
+        }
+        return entry
+      })
+      return { data, cursor: page.cursor, has_more: page.more }
     },
 
     async mutate(vaultId, body: CloudSyncMutationRequest): Promise<CloudSyncMutationResponse> {

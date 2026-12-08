@@ -742,4 +742,40 @@ describe('S3 sync progress', () => {
     expect(later.at(0)).toEqual({ stage: 'receiving', done: 0, total: 3 })
     expect(later.at(-1)).toEqual({ stage: 'receiving', done: 3, total: 3 })
   })
+
+  it('catches up a page at a time, reading each file once and writing a page before fetching the next', async () => {
+    const inner = createMemoryS3ObjectStore()
+    let phoneFiles: Map<string, string> | null = null
+    // How many files the phone had written when each file's bytes were read.
+    const writtenAtRead: number[] = []
+    const store: S3ObjectStore = {
+      async get(key) {
+        if (phoneFiles && key.includes('/blobs/')) writtenAtRead.push(phoneFiles.size)
+        return await inner.get(key)
+      },
+      put: (key, body, options) => inner.put(key, body, options),
+      list: (prefix, options) => inner.list(prefix, options)
+    }
+    const laptop = progressDevice(store, 'laptop')
+    laptop.files.set('first.md', 'first')
+    await laptop.sync()
+    const phone = progressDevice(store, 'phone')
+    await phone.sync()
+    expect(phone.files.size).toBe(1)
+
+    for (let i = 0; i < 600; i++) laptop.files.set(`n${String(i).padStart(3, '0')}.md`, `note ${i}`)
+    await laptop.sync()
+    phoneFiles = phone.files
+    await phone.sync()
+
+    expect(phone.files.size).toBe(601)
+    expect(phone.files.get('n599.md')).toBe('note 599')
+    // Each file's bytes once, not once to list and again to write.
+    expect(writtenAtRead.length).toBe(600)
+    // Three pages of at most 250: the last page's bytes are read only after
+    // the first two pages are on disk, so no more than a page is held.
+    expect(writtenAtRead.at(-1)).toBeGreaterThanOrEqual(501)
+    const received = phone.seen.filter((p) => p.stage === 'receiving')
+    expect(received.at(-1)).toEqual({ stage: 'receiving', done: 600, total: 600 })
+  })
 })
