@@ -3,10 +3,12 @@
  * shared rules the desktop app runs, so the bucket layout is the desktop's.
  */
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, it } from 'vitest'
 import { createMemoryS3ObjectStore } from '@zennotes/shared-domain/s3-object-store'
 import type { S3SyncSettingsInput } from '@zennotes/bridge-contract/s3-sync'
-import { installTestHost, type TestHost } from '../test/test-host'
+import { installTestHost, RecordingHttp, type TestHost } from '../test/test-host'
+import type { CloudDownloadToFile, CloudFileFingerprint } from './host'
 import { MemoryVaultFileSystem } from './memory-fs'
 import { PortableVault } from './vault-fs'
 import {
@@ -35,6 +37,90 @@ function device(word: string, key: string): { host: TestHost; vault: PortableVau
   const host = installTestHost({ shell: { deviceWord: word } })
   configureMobileS3Sync({ createStore: () => bucket })
   return { host, vault: new PortableVault('Notes', new MemoryVaultFileSystem(key)) }
+}
+
+/**
+ * A phone's vault folder with the native sync path: files hashed natively,
+ * signed downloads written straight into staging files, and (through the
+ * host's `putFile`) large files sent by signed PUT. Links resolve against the
+ * in-memory bucket by their key.
+ */
+class NativeS3Folder extends MemoryVaultFileSystem {
+  readonly downloads: string[] = []
+  readonly inlineReads: string[] = []
+
+  async readForSync(path: string, textCandidate: boolean): Promise<CloudFileFingerprint> {
+    const bytes = Buffer.from(await super.readBase64(path), 'base64')
+    let utf8 = false
+    if (textCandidate) {
+      try {
+        new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+        utf8 = true
+      } catch {}
+    }
+    const inline = bytes.length <= 5 * 1024 * 1024
+    if (inline) this.inlineReads.push(path)
+    return {
+      uri: `file:///vault/${path}`,
+      byteLength: bytes.length,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      utf8,
+      ...(inline ? { inlineBase64: bytes.toString('base64') } : {})
+    }
+  }
+
+  async copyForSync(fromRel: string, toRel: string): Promise<void> {
+    await this.copy(fromRel, toRel)
+  }
+
+  async download(options: CloudDownloadToFile): Promise<void> {
+    const key = linkKey(options.url)
+    this.downloads.push(key)
+    const found = await bucket.get(key)
+    if (!found) throw new Error('The signed link names no object.')
+    const body = Buffer.from(found.body)
+    if (body.length !== options.byteLength || createHash('sha256').update(body).digest('hex') !== options.sha256) {
+      throw new Error('Downloaded bytes do not match.')
+    }
+    const parent = options.to.slice(0, options.to.lastIndexOf('/'))
+    if (parent) await this.mkdir(parent)
+    this.put(options.to, new Uint8Array(body))
+  }
+
+  async readHeader(): Promise<string> {
+    throw new Error('No encrypted vaults here.')
+  }
+
+  async decryptFile(): Promise<{ byteLength: number; sha256: string }> {
+    throw new Error('No encrypted vaults here.')
+  }
+
+  async sealForUpload(): Promise<never> {
+    throw new Error('No encrypted vaults here.')
+  }
+}
+
+function linkKey(url: string): string {
+  return decodeURIComponent(new URL(url).pathname.slice(1))
+}
+
+/** The phone, with its native file PUT writing into the bucket by link. */
+function nativePhone(folder: NativeS3Folder, storage?: TestHost['storage'], secrets?: TestHost['secrets']) {
+  const http = new RecordingHttp(undefined, async (options) => {
+    if (options.uri === undefined) throw new Error('Only file uploads here.')
+    const bytes = Buffer.from(await folder.readBase64(options.uri.replace('file:///vault/', '')), 'base64')
+    if (createHash('sha256').update(bytes).digest('hex') !== options.sha256) throw new Error('The file changed.')
+    await bucket.put(linkKey(options.url), new Uint8Array(bytes))
+    return { status: 200 }
+  })
+  const host = installTestHost({
+    shell: { deviceWord: 'iPhone' },
+    http,
+    ...(storage ? { storage } : {}),
+    ...(secrets ? { secrets } : {})
+  })
+  configureMobileS3Sync({ createStore: () => bucket })
+  return { host, http, vault: new PortableVault('Notes', folder) }
 }
 
 beforeEach(() => {
@@ -104,6 +190,40 @@ describe('mobile S3 sync', () => {
       assert.equal(reads(phone.vault), before)
     })
 
+    it('a run with nothing new reads nothing from the bucket but the log listing', async () => {
+      const phone = device('iPhone', 'phone/vault')
+      for (let index = 0; index < 20; index += 1) phone.vault.fs.put(`inbox/note-${index}.md`, `note ${index}\n`)
+      await saveMobileS3Sync(phone.vault, { ...input })
+      await syncMobileS3Vault(phone.vault)
+
+      // Count what the bucket hands out from here on.
+      const fetched: string[] = []
+      const get = bucket.get.bind(bucket)
+      bucket.get = async (key) => {
+        fetched.push(key)
+        return await get(key)
+      }
+      const result = await syncMobileS3Vault(phone.vault)
+      assert.deepEqual([result.pulled, result.pushed], [0, 0])
+      // No snapshot, log entry or file: the kept index is current.
+      assert.deepEqual(
+        fetched.filter((key) => /\/(snapshots|log|blobs)\//.test(key)),
+        []
+      )
+      bucket.get = get
+
+      // Another device's edit still arrives through the kept index. (A
+      // second vault on this host stands in for the Mac, so the phone keeps
+      // the same service and its kept index.)
+      const mac = new PortableVault('Notes', new MemoryVaultFileSystem('mac/vault'))
+      await saveMobileS3Sync(mac, input)
+      await mac.fs.writeText('inbox/note-3.md', 'edited on the Mac\n')
+      await syncMobileS3Vault(mac)
+      const back = await syncMobileS3Vault(phone.vault)
+      assert.equal(back.pulled, 1)
+      assert.equal(await phone.vault.fs.readText('inbox/note-3.md'), 'edited on the Mac\n')
+    })
+
     it('reads and sends a note edited on the phone, and only that one', async () => {
       const phone = device('iPhone', 'phone/vault')
       phone.vault.fs.put('inbox/a.md', 'a\n')
@@ -164,6 +284,60 @@ describe('mobile S3 sync', () => {
       const result = await syncMobileS3Vault(phone.vault)
       assert.equal(result.conflicts, 1)
       assert.equal(await phone.vault.fs.readText('inbox/a.md'), 'the phone says\n')
+    })
+  })
+
+  describe('on a phone with the native sync path, files move as ZenNotes Cloud moves them', () => {
+    const big = (letter: string) => `# Big\n${letter.repeat(300 * 1024)}\n`
+
+    // Both vaults live on one host (as two vaults on one device would), so
+    // each keeps its settings; only the phone's folder has the native path.
+    const macVault = () => new PortableVault('Notes', new MemoryVaultFileSystem('mac/vault'))
+
+    it('downloads a large note natively, takes small ones inline, and hashes natively', async () => {
+      const folder = new NativeS3Folder('phone/vault')
+      folder.put('mine.md', 'from the phone\n')
+      const phone = nativePhone(folder)
+      const mac = macVault()
+      mac.fs.put('small.md', 'hello\n')
+      mac.fs.put('big.md', big('a'))
+      await saveMobileS3Sync(mac, input)
+
+      await saveMobileS3Sync(phone.vault, input)
+      assert.equal(await folder.readText('small.md'), 'hello\n')
+      assert.equal(await folder.readText('big.md'), big('a'))
+      assert.deepEqual(folder.downloads.map((key) => key.split('/').at(-1)), [
+        createHash('sha256').update(big('a')).digest('hex')
+      ])
+
+      // A Mac edit to the large note comes down the same way on catch-up.
+      await mac.fs.writeText('big.md', big('b'))
+      await mac.fs.writeText('small.md', 'hello again\n')
+      await syncMobileS3Vault(mac)
+      await syncMobileS3Vault(phone.vault)
+      assert.equal(await folder.readText('big.md'), big('b'))
+      assert.equal(await folder.readText('small.md'), 'hello again\n')
+      assert.equal(folder.downloads.length, 2)
+
+      // And the phone's own note reached the Mac.
+      await syncMobileS3Vault(mac)
+      assert.equal(await mac.fs.readText('mine.md'), 'from the phone\n')
+    })
+
+    it('sends a file over 5 MiB by native PUT without reading it into the web view', async () => {
+      const folder = new NativeS3Folder('phone/vault')
+      const scan = new Uint8Array(6 * 1024 * 1024).map((_, index) => (index * 31) % 251)
+      folder.put('scans/receipt.pdf', scan)
+      const phone = nativePhone(folder)
+      await saveMobileS3Sync(phone.vault, input)
+      const sha = createHash('sha256').update(scan).digest('hex')
+      assert.deepEqual(phone.http.uploads.map((upload) => linkKey(upload.url)), [`zotly/vaults/notes/blobs/${sha}`])
+      assert.equal(folder.inlineReads.includes('scans/receipt.pdf'), false)
+
+      const mac = macVault()
+      await saveMobileS3Sync(mac, input)
+      const landed = Buffer.from(await mac.fs.readBase64('scans/receipt.pdf'), 'base64')
+      assert.equal(createHash('sha256').update(landed).digest('hex'), sha)
     })
   })
 

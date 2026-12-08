@@ -2,7 +2,9 @@ import type { S3SyncConflictChoice, S3SyncRunResult, S3SyncSettingsInput, S3Sync
 import { CloudSyncCoordinator, type CloudSyncStateStore } from '@zennotes/shared-domain/cloud-sync-coordinator'
 import type { CloudSyncState } from '@zennotes/shared-domain/cloud-sync-engine'
 import type { PortableCloudSyncFileSystem } from '@zennotes/shared-domain/cloud-sync-portable-filesystem'
-import type { S3ObjectStore } from '@zennotes/shared-domain/s3-object-store'
+import type { S3ObjectStore, S3PresignedRequest } from '@zennotes/shared-domain/s3-object-store'
+import type { S3SyncUploadSource } from '@zennotes/shared-domain/s3-sync-remote'
+import type { CloudSyncContent } from '@zennotes/bridge-contract/cloud-sync'
 import {
   S3SyncHostService,
   type S3SyncConnection,
@@ -10,10 +12,12 @@ import {
   type S3SyncVaultFiles,
   type S3SyncVaultRef
 } from '@zennotes/shared-domain/s3-sync-host-service'
-import { portableHost } from './host'
+import { hasSyncFastPath, portableHost } from './host'
 import { createHostFetch } from './host-fetch'
 import { trackCloudSyncChanges } from './cloud-sync-refresh'
 import { S3ScanCachedRepository } from './mobile-s3-scan-cache'
+import { CachedCloudSyncRepository } from './cloud-sync-repository'
+import { mobileUploadSourceUri } from './mobile-direct-upload'
 import { getMobileCloudVaultLink } from './mobile-cloud-sync'
 import type { PortableVault } from './vault-fs'
 import { randomUUID } from './uuid'
@@ -34,12 +38,15 @@ import { randomUUID } from './uuid'
  *   Android's Keystore), under `s3-sync:<vault>`;
  * - requests: the host's native HTTP, so the bucket needs no CORS rule.
  *
- * Files go through the shared portable repository, which reads each file as
- * base64. The phones' native fast path hands out files above 5 MiB by
- * reference for Cloud's signed uploads, which a bucket of our own does not
- * have, so S3 reads a file's bytes itself; a scan cache skips the files that
- * have not changed since their last read, because auto sync scans the vault
- * every minute (mobile-s3-scan-cache.ts).
+ * Files move the way ZenNotes Cloud moves them on the phones
+ * (CachedCloudSyncRepository): the native side hashes each changed file, and
+ * a scan cache skips the files that have not changed since their last read,
+ * because auto sync scans the vault every minute. The bucket signs links
+ * (SigV4 query signing), so a file above 256 KiB comes down by native
+ * download into a staging file checked against its hash, and a file above
+ * 5 MiB goes up by native PUT, as Cloud's own signed links do: neither passes
+ * through the web view. A host with no native sync path (the browser) reads
+ * files as base64 through the shared repository (mobile-s3-scan-cache.ts).
  */
 
 const STORAGE_ROOT = 'zennotes-s3-sync'
@@ -71,6 +78,8 @@ function hostService(): S3SyncHostService {
   service = new S3SyncHostService({
     words: { device: device() },
     fetchImplementation: createHostFetch(),
+    contentReferences: true,
+    uploadSource: nativeUploadSource,
     ...(overrides.createStore ? { createStore: overrides.createStore } : {}),
     secrets: {
       async get(id) {
@@ -134,18 +143,29 @@ function hostService(): S3SyncHostService {
       const changes = trackCloudSyncChanges(syncFileSystem(local), () => local.rescan())
       refreshers.set(vault.key, changes.refresh)
       const states = stateStore(vault)
+      const cache = {
+        loadTracked: () => states.load(settings.vaultId),
+        loadCache: async () => {
+          const raw = await portableHost().storage.read(scanCachePath(vault, settings.vaultId))
+          return raw === null ? null : (JSON.parse(raw) as unknown)
+        },
+        saveCache: (next: Record<string, unknown>) =>
+          portableHost().storage.write(scanCachePath(vault, settings.vaultId), JSON.stringify(next))
+      }
+      const files = local.fs
+      const repository =
+        hasSyncFastPath(files) && portableHost().http.putFile
+          ? new CachedCloudSyncRepository(changes.fs, files, {
+              ...cache,
+              // A Welcome note nobody touched waits for the bucket's copy on a
+              // vault's first sync, as it does for Cloud.
+              isFirstSync: async () => (await states.load(settings.vaultId)) === null
+            }, changes.markChanged)
+          : new S3ScanCachedRepository(changes.fs, files, cache)
       return new CloudSyncCoordinator(
         settings.vaultId,
         remote,
-        new S3ScanCachedRepository(changes.fs, local.fs, {
-          loadTracked: () => states.load(settings.vaultId),
-          loadCache: async () => {
-            const raw = await portableHost().storage.read(scanCachePath(vault, settings.vaultId))
-            return raw === null ? null : (JSON.parse(raw) as unknown)
-          },
-          saveCache: (cache) =>
-            portableHost().storage.write(scanCachePath(vault, settings.vaultId), JSON.stringify(cache))
-        }),
+        repository,
         states,
         { itemId: randomUUID, operationId: randomUUID },
         { remoteName: name, serviceName: name, pathFits: () => true, onProgress }
@@ -156,6 +176,33 @@ function hostService(): S3SyncHostService {
 }
 
 const refreshers = new Map<string, () => Promise<void>>()
+
+/**
+ * A large file the native scan left on disk, sent to the bucket by the
+ * host's native PUT, which checks the bytes against the hash as it reads
+ * them. Null for content the scan read into memory: the remote sends that.
+ */
+function nativeUploadSource(content: CloudSyncContent): S3SyncUploadSource | null {
+  const uri = mobileUploadSourceUri(content)
+  const http = portableHost().http
+  if (uri === undefined || !http.putFile) return null
+  return {
+    async put(target: S3PresignedRequest) {
+      const response = await http.putFile!({
+        url: target.url,
+        // Only `host` is signed. The iPhone attaches a file body only when
+        // a Content-Type is set.
+        headers: { 'Content-Type': 'application/octet-stream', ...target.headers },
+        uri,
+        sha256: content.sha256,
+        byteLength: content.byte_length
+      })
+      if (response.status < 200 || response.status >= 300) {
+        throw new Error(`The S3 bucket refused a file upload (${response.status}).`)
+      }
+    }
+  }
+}
 
 async function vaultRef(vault: PortableVault): Promise<S3SyncVaultRef> {
   const key = await fingerprint(vault.fs.syncKey)

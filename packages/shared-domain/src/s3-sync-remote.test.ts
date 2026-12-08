@@ -10,6 +10,7 @@ import {
   type CloudSyncRepository,
   type CloudSyncStateStore
 } from './cloud-sync-coordinator'
+import { cloudSyncStagedHandle, registerCloudSyncStagedFile } from './cloud-sync-content'
 import type { CloudSyncIdSource, CloudSyncLocalItem, CloudSyncState, CloudSyncTrackedItem } from './cloud-sync-engine'
 import {
   createMemoryS3ObjectStore,
@@ -18,7 +19,7 @@ import {
   signSigV4,
   type S3ObjectStore
 } from './s3-object-store'
-import { createS3SyncRemote, ensureS3SyncVault, listS3SyncVaults } from './s3-sync-remote'
+import { createS3SyncRemote, ensureS3SyncVault, listS3SyncVaults, type S3SyncUploadSource } from './s3-sync-remote'
 
 const VAULT = 'vault-1'
 
@@ -61,6 +62,40 @@ describe('SigV4 signing', () => {
         'SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, ' +
         'Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41'
     )
+  })
+
+  it('signs a link the way the Amazon S3 documentation\'s presigned URL example does', async () => {
+    const store = createS3HttpObjectStore({
+      bucket: 'examplebucket',
+      region: 'us-east-1',
+      endpoint: 'https://s3.amazonaws.com',
+      forcePathStyle: false,
+      credentials: { accessKeyId: 'AKIAIOSFODNN7EXAMPLE', secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY' },
+      now: () => new Date('2013-05-24T00:00:00Z')
+    })
+    const signed = await store.presign!('GET', 'test.txt', { expiresSeconds: 86400 })
+    expect(signed.url).toBe(
+      'https://examplebucket.s3.amazonaws.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256' +
+        '&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request' +
+        '&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host' +
+        '&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404'
+    )
+    expect(signed.headers).toEqual({})
+    expect(signed.expiresAt.toISOString()).toBe('2013-05-25T00:00:00.000Z')
+  })
+
+  it('carries a session token in a signed link and never lets one live past seven days', async () => {
+    const store = createS3HttpObjectStore({
+      bucket: 'notes',
+      region: 'eu-west-1',
+      credentials: { accessKeyId: 'AKID', secretAccessKey: 'secret', sessionToken: 'tok/en' },
+      now: () => new Date('2026-12-08T00:00:00Z')
+    })
+    const signed = await store.presign!('PUT', 'vaults/a b/blobs/ff', { expiresSeconds: 30 * 24 * 3600 })
+    const url = new URL(signed.url)
+    expect(url.origin + url.pathname).toBe('https://notes.s3.eu-west-1.amazonaws.com/vaults/a%20b/blobs/ff')
+    expect(url.searchParams.get('X-Amz-Security-Token')).toBe('tok/en')
+    expect(url.searchParams.get('X-Amz-Expires')).toBe('604800')
   })
 
   it('sends conditional puts and reads a 412 as a lost race', async () => {
@@ -496,6 +531,196 @@ describe('S3 sync remote with a content resolver', () => {
   })
 })
 
+/**
+ * A phone as ZenNotes Cloud drives it: files above the inline limit are
+ * fetched by signed link into a staging file (here: read from the memory
+ * bucket by the link's key), and a large file the scan left on disk goes up
+ * through `uploadSource`.
+ */
+function referenceDevice(store: ReturnType<typeof createMemoryS3ObjectStore>, name: string) {
+  const files = new Map<string, string>()
+  const onDisk = new Map<string, string>()
+  const staged: string[] = []
+  const linkedUploads: string[] = []
+  const keyOf = (url: string) => decodeURIComponent(new URL(url).pathname.slice(1))
+  const conflictCopy = (path: string) => path.replace(/\.md$/, ' (conflict).md')
+  const repository: CloudSyncRepository = {
+    async scan(): Promise<CloudSyncLocalItem[]> {
+      const items: CloudSyncLocalItem[] = [...files].map(([path, body]) => ({ path, kind: 'text', content: text(body) }))
+      for (const [path, body] of onDisk) {
+        // As the phone's scanner hands out a file over 5 MiB: hash and length, no data.
+        const { data: _data, ...rest } = text(body)
+        const content: CloudSyncContent = { ...rest, data: '' }
+        sources.set(content, body)
+        items.push({ path, kind: 'text', content })
+      }
+      return items
+    },
+    async apply(change, previous) {
+      const local = previous ? files.get(previous.path) : files.get(change.path)
+      if (previous && local !== undefined && text(local).sha256 !== previous.sha256 && change.type !== 'move') {
+        if (change.content) files.set(conflictCopy(change.path), change.content.data)
+        return { code: 'LOCAL_EDIT_CONFLICT', path: change.path, conflict_copy_path: conflictCopy(change.path) }
+      }
+      if (change.type === 'delete') files.delete(previous?.path ?? change.path)
+      else if (change.type === 'move') {
+        const body = files.get(previous?.path ?? '')
+        if (previous) files.delete(previous.path)
+        if (body !== undefined) files.set(change.path, body)
+      } else if (change.content) {
+        if (previous && previous.path !== change.path) files.delete(previous.path)
+        files.set(change.path, change.content.data)
+      }
+    },
+    async stageCloudContent(source) {
+      const instruction = await source.getInstruction()
+      const found = store.objects.get(keyOf(instruction.download.url))
+      if (!found) throw new Error('The signed link names no object.')
+      const body = Buffer.from(found.body)
+      if (createHash('sha256').update(body).digest('hex') !== source.reference.sha256) throw new Error('Bytes do not match.')
+      staged.push(source.reference.item_id)
+      const preview =
+        source.reference.encoding === 'utf8' && body.length <= source.previewLimitBytes
+          ? { ...text(body.toString('utf8')), media_type: source.reference.media_type }
+          : undefined
+      return registerCloudSyncStagedFile(source.reference, { body: body.toString('utf8') }, async () => {}, preview)
+    },
+    async applyStagedCloudContent(change, previous, file) {
+      const { body } = cloudSyncStagedHandle<{ body: string }>(file)
+      const local = previous ? files.get(previous.path) : files.get(change.path)
+      if (previous && local !== undefined && text(local).sha256 !== previous.sha256) {
+        files.set(conflictCopy(change.path), body)
+        return { code: 'LOCAL_EDIT_CONFLICT', path: change.path, conflict_copy_path: conflictCopy(change.path) }
+      }
+      if (previous && previous.path !== change.path) files.delete(previous.path)
+      files.set(change.path, body)
+    },
+    async resolveStagedCloudConflict(input) {
+      const { body } = cloudSyncStagedHandle<{ body: string }>(input.file)
+      if (input.expected_path) files.delete(input.expected_path)
+      files.set(input.cloud_path, body)
+    }
+  }
+  const sources = new WeakMap<CloudSyncContent, string>()
+  const uploadSource = (content: CloudSyncContent): S3SyncUploadSource | null => {
+    const body = sources.get(content)
+    if (body === undefined) return null
+    return {
+      async put(target) {
+        linkedUploads.push(keyOf(target.url))
+        await store.put(keyOf(target.url), Buffer.from(body, 'utf8'))
+      }
+    }
+  }
+  const remote = createS3SyncRemote({ store, prefix: 'zotly/', contentReferences: true, uploadSource })
+  const coordinator = new CloudSyncCoordinator(VAULT, remote, repository, stateStore(), deviceIds(name), {
+    remoteName: 'S3',
+    serviceName: 'your S3 bucket',
+    pathFits: () => true
+  })
+  return { files, onDisk, staged, linkedUploads, remote, sync: () => coordinator.sync() }
+}
+
+/** Counts the GETs of file bytes the remote itself makes. */
+function countingStore() {
+  const store = createMemoryS3ObjectStore()
+  const blobReads: string[] = []
+  const get = store.get.bind(store)
+  store.get = async (key) => {
+    if (key.includes('/blobs/')) blobReads.push(key)
+    return get(key)
+  }
+  return { store, blobReads }
+}
+
+describe('S3 sync with file references, as the phones run it', () => {
+  const big = (letter: string) => `# Big\n${letter.repeat(300 * 1024)}\n`
+
+  it('fetches large files by signed link and small ones inline, on a first sync and on catch-up', async () => {
+    const { store, blobReads } = countingStore()
+    const mac = device(store, 'mac')
+    mac.files.set('small.md', 'hello\n')
+    mac.files.set('big.md', big('a'))
+    await mac.sync()
+
+    const phone = referenceDevice(store, 'phone')
+    blobReads.length = 0
+    await phone.sync()
+    expect(phone.files.get('small.md')).toBe('hello\n')
+    expect(phone.files.get('big.md')).toBe(big('a'))
+    // The large note came through a staging file; the remote read only the small one.
+    expect(phone.staged).toHaveLength(1)
+    expect(blobReads.every((key) => !key.endsWith(text(big('a')).sha256))).toBe(true)
+
+    mac.files.set('big.md', big('b'))
+    mac.files.set('small.md', 'hello again\n')
+    await mac.sync()
+    blobReads.length = 0
+    await phone.sync()
+    expect(phone.files.get('big.md')).toBe(big('b'))
+    expect(phone.files.get('small.md')).toBe('hello again\n')
+    expect(phone.staged).toHaveLength(2)
+    expect(blobReads).toEqual([`zotly/vaults/${VAULT}/blobs/${text('hello again\n').sha256}`])
+  })
+
+  it('sends a large file the scan left on disk through a signed link, and the Mac gets it', async () => {
+    const store = createMemoryS3ObjectStore()
+    const phone = referenceDevice(store, 'phone')
+    phone.onDisk.set('scan.md', big('z'))
+    phone.files.set('note.md', 'typed on the phone\n')
+    await phone.sync()
+    expect(phone.linkedUploads).toEqual([`zotly/vaults/${VAULT}/blobs/${text(big('z')).sha256}`])
+
+    const mac = device(store, 'mac')
+    await mac.sync()
+    expect(mac.files.get('scan.md')).toBe(big('z'))
+    expect(mac.files.get('note.md')).toBe('typed on the phone\n')
+  })
+
+  it('keeps a conflict on a large note instead of losing either side', async () => {
+    const store = createMemoryS3ObjectStore()
+    const mac = device(store, 'mac')
+    const phone = referenceDevice(store, 'phone')
+    mac.files.set('big.md', big('a'))
+    await mac.sync()
+    await phone.sync()
+
+    mac.files.set('big.md', big('m'))
+    phone.files.set('big.md', big('p'))
+    await mac.sync()
+    const result = await phone.sync()
+    const seen = [...phone.files.values()]
+    expect(seen).toContain(big('p'))
+    expect(result.conflicts.length + result.localConflicts.length + result.pendingConflicts.length).toBeGreaterThan(0)
+  })
+
+  it('offers references only over https, with a store that signs links, when asked', async () => {
+    const credentials = { accessKeyId: 'AKID', secretAccessKey: 'secret' }
+    const local = createS3HttpObjectStore({ bucket: 'b', region: 'us-east-1', endpoint: 'http://127.0.0.1:9000', credentials })
+    const aws = createS3HttpObjectStore({ bucket: 'b', region: 'us-east-1', credentials })
+    expect(await createS3SyncRemote({ store: local, contentReferences: true }).negotiateContentReferences!()).toBe(false)
+    expect(await createS3SyncRemote({ store: aws }).negotiateContentReferences!()).toBe(false)
+    expect(await createS3SyncRemote({ store: aws, contentReferences: true }).negotiateContentReferences!()).toBe(true)
+    const { presign: _presign, ...unsigned } = createMemoryS3ObjectStore()
+    expect(await createS3SyncRemote({ store: unsigned, contentReferences: true }).negotiateContentReferences!()).toBe(false)
+  })
+
+  it('answers a signed download link for an older revision too', async () => {
+    const store = createMemoryS3ObjectStore()
+    const remote = createS3SyncRemote({ store, contentReferences: true })
+    await remote.negotiateContentReferences!()
+    await remote.mutate(VAULT, { mutations: [upsert('n1', 'a.md', 'one', null)] })
+    await remote.mutate(VAULT, { mutations: [upsert('n1', 'a.md', 'two', 1)] })
+    const old = await remote.download!(VAULT, 'n1', 1)
+    expect(old.data.content.sha256).toBe(text('one').sha256)
+    expect(decodeURIComponent(new URL(old.data.download.url).pathname.slice(1))).toBe(
+      `vaults/${VAULT}/blobs/${text('one').sha256}`
+    )
+    expect(Date.parse(old.data.download.expires_at)).toBeGreaterThan(Date.now())
+    await expect(remote.download!(VAULT, 'n1', 9)).rejects.toMatchObject({ code: 'REVISION_NOT_RETAINED' })
+  })
+})
+
 describe('S3 sync with the sync engine', () => {
   it('carries notes, edits, renames and deletes between two devices', async () => {
     const store = createMemoryS3ObjectStore()
@@ -741,5 +966,41 @@ describe('S3 sync progress', () => {
     const later = phone.seen.filter((p) => p.stage === 'receiving')
     expect(later.at(0)).toEqual({ stage: 'receiving', done: 0, total: 3 })
     expect(later.at(-1)).toEqual({ stage: 'receiving', done: 3, total: 3 })
+  })
+
+  it('catches up a page at a time, reading each file once and writing a page before fetching the next', async () => {
+    const inner = createMemoryS3ObjectStore()
+    let phoneFiles: Map<string, string> | null = null
+    // How many files the phone had written when each file's bytes were read.
+    const writtenAtRead: number[] = []
+    const store: S3ObjectStore = {
+      async get(key) {
+        if (phoneFiles && key.includes('/blobs/')) writtenAtRead.push(phoneFiles.size)
+        return await inner.get(key)
+      },
+      put: (key, body, options) => inner.put(key, body, options),
+      list: (prefix, options) => inner.list(prefix, options)
+    }
+    const laptop = progressDevice(store, 'laptop')
+    laptop.files.set('first.md', 'first')
+    await laptop.sync()
+    const phone = progressDevice(store, 'phone')
+    await phone.sync()
+    expect(phone.files.size).toBe(1)
+
+    for (let i = 0; i < 600; i++) laptop.files.set(`n${String(i).padStart(3, '0')}.md`, `note ${i}`)
+    await laptop.sync()
+    phoneFiles = phone.files
+    await phone.sync()
+
+    expect(phone.files.size).toBe(601)
+    expect(phone.files.get('n599.md')).toBe('note 599')
+    // Each file's bytes once, not once to list and again to write.
+    expect(writtenAtRead.length).toBe(600)
+    // Three pages of at most 250: the last page's bytes are read only after
+    // the first two pages are on disk, so no more than a page is held.
+    expect(writtenAtRead.at(-1)).toBeGreaterThanOrEqual(501)
+    const received = phone.seen.filter((p) => p.stage === 'receiving')
+    expect(received.at(-1)).toEqual({ stage: 'receiving', done: 600, total: 600 })
   })
 })

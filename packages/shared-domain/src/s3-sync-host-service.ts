@@ -19,7 +19,7 @@ import {
   type S3Credentials,
   type S3ObjectStore
 } from './s3-object-store'
-import { createS3SyncRemote, ensureS3SyncVault, S3SyncError } from './s3-sync-remote'
+import { createS3SyncRemote, ensureS3SyncVault, S3SyncError, type S3SyncRemote, type S3SyncUploadSource } from './s3-sync-remote'
 import {
   readZotlyLegacyNotes,
   ZOTLY_LEGACY_PREFIX,
@@ -145,6 +145,11 @@ export interface S3SyncHostServiceDependencies {
    *  files out of the content it sends (the desktop). The phones leave it
    *  out and every upload is decoded from its inline data. */
   resolveContent?(content: CloudSyncContent): Promise<Uint8Array>
+  /** Offer Cloud's content-reference protocol, so files move by signed link
+   *  through the host's native HTTP (the phones). See S3SyncRemoteOptions. */
+  contentReferences?: boolean
+  /** The native source of a large file the scanner left on disk (the phones). */
+  uploadSource?(content: CloudSyncContent): S3SyncUploadSource | null
   /** The phones send S3 requests through their native HTTP, outside CORS. */
   fetchImplementation?: typeof fetch
   /** Why this vault already syncs elsewhere (Cloud, iCloud), or null. */
@@ -182,6 +187,14 @@ export class S3SyncHostService {
   private readonly runs = new Map<string, Promise<S3SyncRunResult>>()
   private readonly progress = new Map<string, CloudSyncProgress>()
   private readonly imported = new Map<string, S3SyncLegacyImport>()
+  /**
+   * Each vault's remote, kept between runs while its bucket settings and key
+   * stay the same. A new remote reads the bucket's latest snapshot (the whole
+   * vault's index) before anything else, and automatic sync runs every
+   * minute: a phone fetched and parsed that index each time. A kept remote
+   * only lists the log entries after the ones it already holds.
+   */
+  private readonly remotes = new Map<string, { fingerprint: string; remote: S3SyncRemote }>()
   private readonly operations = new Map<string, Promise<unknown>>()
   private settingsWrite: Promise<unknown> = Promise.resolve()
   private settingsCache: S3SyncSettingsFile | null = null
@@ -287,6 +300,7 @@ export class S3SyncHostService {
         )
       }
     }
+    this.remotes.delete(vault.key)
     await this.updateSettings(vault, () => ({
       root: vault.root,
       bucket: input.bucket,
@@ -308,6 +322,7 @@ export class S3SyncHostService {
   /** Stop syncing this vault. The bucket and the notes here both stay as they are. */
   async disconnect(vault: S3SyncVaultRef): Promise<void> {
     await this.exclusive(vault.key, async () => {
+      this.remotes.delete(vault.key)
       const vaultId = (await this.vaultSettings(vault))?.vaultId ?? null
       await this.updateSettings(vault, () => null)
       await this.dependencies.secrets.delete(vault.key)
@@ -396,6 +411,9 @@ export class S3SyncHostService {
         refused_paths: result.refusedPaths
       }
     } catch (error) {
+      // Start the next run from the bucket itself, not from what this run
+      // had read before it failed.
+      this.remotes.delete(vault.key)
       const message = describeS3SyncError(error, settings.bucket)
       await this.updateSettings(vault, (current) => (current ? { ...current, lastError: message } : null))
       throw new Error(message)
@@ -538,6 +556,32 @@ export class S3SyncHostService {
     }
   }
 
+  private async remoteFor(vault: S3SyncVaultRef, settings: S3SyncVaultSettings): Promise<S3SyncRemote> {
+    const secretAccessKey = await this.dependencies.secrets.get(vault.key)
+    const fingerprint = JSON.stringify([
+      settings.vaultId,
+      settings.bucket,
+      settings.region,
+      settings.endpoint,
+      settings.forcePathStyle,
+      settings.prefix,
+      settings.accessKeyId,
+      secretAccessKey
+    ])
+    const kept = this.remotes.get(vault.key)
+    if (kept && kept.fingerprint === fingerprint) return kept.remote
+    const store = await this.storeFor(vault, settings)
+    const remote = createS3SyncRemote({
+      store,
+      prefix: settings.prefix,
+      ...(this.dependencies.resolveContent ? { resolveContent: this.dependencies.resolveContent } : {}),
+      ...(this.dependencies.contentReferences ? { contentReferences: true } : {}),
+      ...(this.dependencies.uploadSource ? { uploadSource: this.dependencies.uploadSource } : {})
+    })
+    this.remotes.set(vault.key, { fingerprint, remote })
+    return remote
+  }
+
   private async storeFor(vault: S3SyncVaultRef, settings: S3SyncVaultSettings): Promise<S3ObjectStore> {
     const secretAccessKey = await this.dependencies.secrets.get(vault.key)
     if (!secretAccessKey) {
@@ -555,12 +599,7 @@ export class S3SyncHostService {
   }
 
   private async coordinator(vault: S3SyncVaultRef, settings: S3SyncVaultSettings): Promise<CloudSyncCoordinator> {
-    const store = await this.storeFor(vault, settings)
-    const remote = createS3SyncRemote({
-      store,
-      prefix: settings.prefix,
-      ...(this.dependencies.resolveContent ? { resolveContent: this.dependencies.resolveContent } : {})
-    })
+    const remote = await this.remoteFor(vault, settings)
     return await this.dependencies.createCoordinator({
       vault,
       settings,

@@ -116,6 +116,17 @@ export interface CloudSyncRemote {
    */
   pendingDownloads?(vaultId: string, after: number): Promise<number>
   /**
+   * The change feed without file bytes: the same pages `changes` gives for
+   * the same `after` and `limit`, with no `content` on an upsert. A remote
+   * that answers this lets a catch-up hold one page's bytes at a time
+   * instead of every page's at once (S3, whose feed has no references).
+   */
+  changeMetadata?(vaultId: string, after: number, limit?: number): Promise<{
+    data: CloudSyncChange[]
+    cursor: number
+    has_more: boolean
+  }>
+  /**
    * Fetch a first sync's missing files one by one, this many at a time,
    * instead of whole manifest pages with every file's bytes. For a remote
    * whose per-file reads are cheap and whose pages would re-send files this
@@ -1059,16 +1070,26 @@ export class CloudSyncCoordinator {
     let receivingDone = 0
     this.reportProgress('receiving', 0, receivingTotal)
 
+    // A remote with no references that can list its feed without bytes
+    // (S3) is read the same way: metadata first, then one page's bytes at a
+    // time as it lands. Holding every page's bytes until the last one came
+    // made a long catch-up keep the whole backlog in memory at once, and a
+    // phone's web view was closed for it.
+    const metadataFirst = !this.referencesEnabled && typeof this.remote.changeMetadata === 'function'
+
     for (;;) {
       // Coalescing needs the entire history's metadata, never its file bodies.
       // Content is hydrated one bounded page at a time after obsolete writes
       // and acknowledged echoes have been identified.
       const response = this.referencesEnabled
         ? await this.remote.changes(this.vaultId, after, CHANGE_PAGE_SIZE, { contentMode: 'references', maxInlineBytes: 0 })
-        : await this.remote.changes(this.vaultId, after, CHANGE_PAGE_SIZE)
+        : metadataFirst
+          ? await this.remote.changeMetadata!(this.vaultId, after, CHANGE_PAGE_SIZE)
+          : await this.remote.changes(this.vaultId, after, CHANGE_PAGE_SIZE)
       let expectedSequence = after + 1
       for (const change of response.data) {
-        this.validateWireItem(change)
+        if (metadataFirst) this.validateMetadataChange(change)
+        else this.validateWireItem(change)
         if (this.referencesEnabled && change.sequence !== expectedSequence++) {
           throw cloudProtocolError(`Expected sync sequence ${expectedSequence - 1}, received ${change.sequence}`)
         }
@@ -1177,6 +1198,26 @@ export class CloudSyncCoordinator {
           if (existingConflict) {
             state = withConflict(state, advancePendingConflict(existingConflict, change))
           } else {
+            if (metadataFirst && change.type === 'upsert') {
+              const pageIndex = pages.findIndex((page) => page.start <= index && index < page.end)
+              if (pageIndex !== hydratedPage) {
+                const page = pages[pageIndex]
+                // Drop the last page's bytes before fetching the next.
+                pageBodies = new Map()
+                const response = await this.remote.changes(this.vaultId, page.after, page.end - page.start)
+                if (response.data.length !== page.end - page.start ||
+                    response.data.some((body, offset) => !sameChangeMetadata(body, changes[page.start + offset]))) {
+                  throw new CloudIssueError('remote-changed', 'The sync change page changed while its files were loading.')
+                }
+                for (const body of response.data) this.validateWireItem(body)
+                pageBodies = new Map(response.data.map((body) => [body.sequence, body]))
+                hydratedPage = pageIndex
+                receivingDone += response.data.filter((body) => body.content).length
+                this.reportProgress('receiving', receivingDone, receivingTotal)
+              }
+              change = pageBodies.get(change.sequence)!
+              if (!change.content) throw cloudProtocolError('The sync change feed returned an upsert without its bytes.')
+            }
             if (this.referencesEnabled && change.type === 'upsert') {
               const pageIndex = pages.findIndex((page) => page.start <= index && index < page.end)
               if (pageIndex !== hydratedPage) {
@@ -1690,6 +1731,18 @@ export class CloudSyncCoordinator {
         await this.repository.applyStagedCloudContent!(change, previous, file)
       return { change: applied, conflict }
     })
+  }
+
+  /** A change listed without its bytes (`changeMetadata`): an upsert names
+   *  them by reference only, and nothing else carries content. */
+  private validateMetadataChange(change: CloudSyncChange): void {
+    if (change.content) throw cloudProtocolError('A change listed without its bytes carried them.')
+    if (change.type === 'upsert') {
+      if (!change.content_ref) throw cloudProtocolError(`Upsert change ${change.sequence} did not name its content.`)
+      validateCloudSyncContentReference(change.content_ref, change)
+    } else if (change.content_ref) {
+      throw cloudProtocolError(`A ${change.type} change named content.`)
+    }
   }
 
   private validateWireItem(item: CloudSyncManifestItem | CloudSyncChange): void {

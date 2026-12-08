@@ -33,7 +33,26 @@ export interface S3ObjectStore {
   put(key: string, body: Uint8Array, options?: S3PutOptions): Promise<{ etag: string }>
   /** Every key under `prefix`, ascending, after `startAfter` when given. */
   list(prefix: string, options?: { startAfter?: string }): Promise<string[]>
+  /**
+   * A link that lets whoever holds it GET or PUT one object until it
+   * expires, with no credentials of its own (SigV4 query signing). The phones
+   * hand these to their native HTTP, so a file's bytes go between the bucket
+   * and the disk without passing through the web view. Stores that cannot
+   * sign links leave it out.
+   */
+  presign?(method: 'GET' | 'PUT', key: string, options: { expiresSeconds: number }): Promise<S3PresignedRequest>
 }
+
+export interface S3PresignedRequest {
+  url: string
+  /** Headers the request must carry. None today: only `host` is signed. */
+  headers: Record<string, string>
+  /** When the link stops working. */
+  expiresAt: Date
+}
+
+/** SigV4 caps a signed link at seven days. */
+const MAX_PRESIGN_SECONDS = 7 * 24 * 60 * 60
 
 /** A conditional write lost: another writer got there first. */
 export class S3PreconditionFailedError extends Error {
@@ -146,21 +165,27 @@ export async function signSigV4(
   service: string,
   amzDate: string
 ): Promise<string> {
+  const { scope, signedHeaders, signature } = await sigV4Signature(request, credentials, region, service, amzDate)
+  return `AWS4-HMAC-SHA256 Credential=${credentials.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`
+}
+
+async function sigV4Signature(
+  request: SigV4Request,
+  credentials: S3Credentials,
+  region: string,
+  service: string,
+  amzDate: string
+): Promise<{ scope: string; signedHeaders: string; signature: string }> {
   const date = amzDate.slice(0, 8)
   const names = Object.keys(request.headers).map((name) => name.toLowerCase()).sort()
   const lower: Record<string, string> = {}
   for (const [name, value] of Object.entries(request.headers)) lower[name.toLowerCase()] = value
   const canonicalHeaders = names.map((name) => `${name}:${lower[name].trim().replace(/\s+/g, ' ')}\n`).join('')
   const signedHeaders = names.join(';')
-  const canonicalQuery = Object.entries(request.query ?? {})
-    .map(([key, value]) => [sigV4Encode(key), sigV4Encode(value)] as const)
-    .sort(([a, av], [b, bv]) => (a < b ? -1 : a > b ? 1 : av < bv ? -1 : av > bv ? 1 : 0))
-    .map(([key, value]) => `${key}=${value}`)
-    .join('&')
   const canonicalRequest = [
     request.method,
     request.path,
-    canonicalQuery,
+    canonicalQueryString(request.query ?? {}),
     canonicalHeaders,
     signedHeaders,
     request.payloadSha256
@@ -171,8 +196,15 @@ export async function signSigV4(
   key = await hmac(key, region)
   key = await hmac(key, service)
   key = await hmac(key, 'aws4_request')
-  const signature = hex(await hmac(key, stringToSign))
-  return `AWS4-HMAC-SHA256 Credential=${credentials.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`
+  return { scope, signedHeaders, signature: hex(await hmac(key, stringToSign)) }
+}
+
+function canonicalQueryString(query: Record<string, string>): string {
+  return Object.entries(query)
+    .map(([key, value]) => [sigV4Encode(key), sigV4Encode(value)] as const)
+    .sort(([a, av], [b, bv]) => (a < b ? -1 : a > b ? 1 : av < bv ? -1 : av > bv ? 1 : 0))
+    .map(([key, value]) => `${key}=${value}`)
+    .join('&')
 }
 
 function amzDateOf(now: Date): string {
@@ -293,6 +325,45 @@ export function createS3HttpObjectStore(options: S3HttpObjectStoreOptions): S3Ob
     }
   }
 
+  /**
+   * A query-signed link for one object (AWS "presigned URL"): only `host`
+   * is signed and the body is UNSIGNED-PAYLOAD, so any HTTP client can send
+   * it as is, and the bytes it carries are checked by whoever reads them
+   * against the SHA-256 sync already holds.
+   */
+  async function presign(
+    method: 'GET' | 'PUT',
+    key: string,
+    presignOptions: { expiresSeconds: number }
+  ): Promise<S3PresignedRequest> {
+    const expires = Math.min(Math.max(1, Math.floor(presignOptions.expiresSeconds)), MAX_PRESIGN_SECONDS)
+    const now = options.now?.() ?? new Date()
+    const amzDate = amzDateOf(now)
+    const creds = await credentials()
+    const path = (pathStyle ? `${basePath}/${sigV4Encode(options.bucket)}` : basePath) + '/' + sigV4Encode(key, true)
+    const scope = `${amzDate.slice(0, 8)}/${options.region}/s3/aws4_request`
+    const query: Record<string, string> = {
+      'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
+      'X-Amz-Credential': `${creds.accessKeyId}/${scope}`,
+      'X-Amz-Date': amzDate,
+      'X-Amz-Expires': String(expires),
+      'X-Amz-SignedHeaders': 'host',
+      ...(creds.sessionToken ? { 'X-Amz-Security-Token': creds.sessionToken } : {})
+    }
+    const { signature } = await sigV4Signature(
+      { method, path, query, headers: { host }, payloadSha256: 'UNSIGNED-PAYLOAD' },
+      creds,
+      options.region,
+      's3',
+      amzDate
+    )
+    return {
+      url: `${base.protocol}//${host}${path}?${canonicalQueryString(query)}&X-Amz-Signature=${signature}`,
+      headers: {},
+      expiresAt: new Date(now.getTime() + expires * 1000)
+    }
+  }
+
   async function failure(response: Response, key: string): Promise<S3RequestError> {
     const text = await response.text().catch(() => '')
     const code = xmlText(text, 'Code')
@@ -301,6 +372,7 @@ export function createS3HttpObjectStore(options: S3HttpObjectStoreOptions): S3Ob
   }
 
   return {
+    presign,
     async get(key) {
       const response = await send('GET', key)
       if (response.status === 404) {
@@ -372,6 +444,14 @@ export function createMemoryS3ObjectStore(): S3ObjectStore & { objects: Map<stri
       return [...objects.keys()]
         .filter((key) => key.startsWith(prefix) && (!options.startAfter || key > options.startAfter))
         .sort()
+    },
+    /** A link only tests resolve: the key, percent-encoded, under a reserved host. */
+    async presign(method, key, options) {
+      return {
+        url: `https://memory-s3.invalid/${encodeURIComponent(key)}?method=${method}`,
+        headers: {},
+        expiresAt: new Date(Date.now() + options.expiresSeconds * 1000)
+      }
     }
   }
 }
