@@ -54,6 +54,12 @@ export function rememberMobileUploadSource(
   return content
 }
 
+/** The native file behind a large scanned file's content, for an uploader
+ *  of its own (S3 sync's signed PUT), or undefined when the scan read it. */
+export function mobileUploadSourceUri(content: CloudSyncContent): string | undefined {
+  return uploadSources.get(content)?.uri
+}
+
 const DIRECT_UPLOAD_COMPLETION_ATTEMPTS = 3
 const SYNC_CONFLICT_CODES = new Set<CloudSyncConflictCode>([
   'REVISION_CONFLICT',

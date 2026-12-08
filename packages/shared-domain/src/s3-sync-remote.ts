@@ -1,5 +1,8 @@
 import type {
   CloudSyncChange,
+  CloudSyncContentReference,
+  CloudSyncContentRequestOptions,
+  CloudSyncDownloadResponse,
   CloudSyncConflict,
   CloudSyncContent,
   CloudSyncContentEncoding,
@@ -14,7 +17,7 @@ import type {
 } from '@zennotes/bridge-contract/cloud-sync'
 import type { CloudSyncRemote } from './cloud-sync-coordinator'
 import { cloudSyncPathKey } from './cloud-sync'
-import { S3PreconditionFailedError, sha256Hex, type S3ObjectStore } from './s3-object-store'
+import { S3PreconditionFailedError, sha256Hex, type S3ObjectStore, type S3PresignedRequest } from './s3-object-store'
 
 /**
  * Cloud's sync engine talking straight to an S3 bucket, with no server in
@@ -43,6 +46,15 @@ import { S3PreconditionFailedError, sha256Hex, type S3ObjectStore } from './s3-o
  * `resolveContent` to read them; the phones send every file inline and use
  * the default decoder.
  *
+ * A phone can take files by reference instead, as it does from ZenNotes
+ * Cloud: with `contentReferences` on and a store that signs links, the
+ * coordinator negotiates Cloud's reference protocol, every file above
+ * `maxInlineBytes` is named by a `content_ref`, and `download` answers a
+ * signed GET link the phone's native HTTP fetches straight into a staging
+ * file, checked against the file's SHA-256. A large file the phone's scanner
+ * left on disk goes up the same way, through `uploadSource` and a signed PUT.
+ * The bucket layout is the same either way, so a Mac and a phone share it.
+ *
  * Readable vaults only for now: `aes-gcm` content (ZNE1 end-to-end
  * encryption) is refused until the vault cipher is wired in.
  */
@@ -64,6 +76,14 @@ const RETAINED_OPERATIONS = 5000
  * per-prefix limits.
  */
 const DEFAULT_CONCURRENCY = 6
+/** Cloud's own default: files up to this size come inline in a reference-mode answer. */
+const DEFAULT_MAX_INLINE_BYTES = 256 * 1024
+/** The reference protocol refuses inline content above 1 MiB. */
+const MAX_INLINE_BYTES = 1024 * 1024
+/** How long a signed download link lasts. The staging host asks again for an expired one. */
+const DOWNLOAD_LINK_SECONDS = 15 * 60
+/** A signed upload link is checked when the PUT starts, so a slow upload still lands. */
+const UPLOAD_LINK_SECONDS = 60 * 60
 
 interface S3SyncItem {
   item_id: string
@@ -130,7 +150,30 @@ export interface S3SyncRemoteOptions {
    * UTF-8 and base64 `data` is decoded with {@link decodeS3SyncContent}.
    */
   resolveContent?(content: CloudSyncContent): Promise<Uint8Array>
+  /**
+   * Offer Cloud's content-reference protocol, so the host downloads files
+   * natively from signed links (the phones). Needs a store with `presign`
+   * and an https endpoint; otherwise negotiation says no and files come
+   * inline as before.
+   */
+  contentReferences?: boolean
+  /** Largest file sent inline in a reference-mode answer. Defaults to 256 KiB, as Cloud does. */
+  maxInlineBytes?: number
+  /**
+   * The native source of a large file whose `data` the scanner left empty
+   * (the phones keep files over 5 MiB on disk), or null when it has none. Its
+   * `put` sends the file to a signed link and checks it against the hash.
+   */
+  uploadSource?(content: CloudSyncContent): S3SyncUploadSource | null
 }
+
+/** A file the host sends to the bucket itself, through a signed PUT link. */
+export interface S3SyncUploadSource {
+  put(target: S3PresignedRequest): Promise<void>
+}
+
+/** Bytes checked here, or a file the host sends natively. */
+type UploadBody = Uint8Array | { byteLength: number; source: S3SyncUploadSource }
 
 /** A sync error the coordinator reads by status and code, as it reads Cloud's. */
 export class S3SyncError extends Error {
@@ -499,10 +542,20 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
    * bytes instead of reading the source again; a mismatch fails the request
    * before any blob or log entry is written.
    */
-  async function resolveUploads(mutations: CloudSyncMutation[]): Promise<Map<string, Uint8Array>> {
-    const bodies = new Map<string, Uint8Array>()
+  async function resolveUploads(mutations: CloudSyncMutation[]): Promise<Map<string, UploadBody>> {
+    const bodies = new Map<string, UploadBody>()
     for (const m of mutations) {
       if (m.type !== 'upsert' || bodies.has(m.content.sha256)) continue
+      // A large file left on disk: its hash was taken natively, and the
+      // native upload checks the bytes against it again as it sends them.
+      const source =
+        m.content.data === '' && m.content.byte_length > 0 && m.content.encoding !== 'aes-gcm'
+          ? options.uploadSource?.(m.content) ?? null
+          : null
+      if (source) {
+        bodies.set(m.content.sha256, { byteLength: m.content.byte_length, source })
+        continue
+      }
       const bytes = options.resolveContent
         ? await options.resolveContent(m.content)
         : decodeS3SyncContent(m.content)
@@ -519,12 +572,12 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
   }
 
   /** One attempt at a batch against `state`; changes are not yet durable. */
-  function plan(state: S3SyncState, mutations: CloudSyncMutation[], bodies: Map<string, Uint8Array>) {
+  function plan(state: S3SyncState, mutations: CloudSyncMutation[], bodies: Map<string, UploadBody>) {
     const draft = cloneState(state)
     const acknowledged: CloudSyncMutationAcknowledgement[] = []
     const conflicts: CloudSyncConflict[] = []
     const changes: S3SyncLogChange[] = []
-    const uploads = new Map<string, Uint8Array>()
+    const uploads = new Map<string, UploadBody>()
 
     for (const m of mutations) {
       const prior = draft.operations.get(m.operation_id)
@@ -604,10 +657,17 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
 
   /** Blobs go up before the log entry that names them. `uploads` holds only
    *  bytes `resolveUploads` already checked against their hash. */
-  async function upload(vaultId: string, uploads: Map<string, Uint8Array>): Promise<void> {
+  async function upload(vaultId: string, uploads: Map<string, UploadBody>): Promise<void> {
     await mapLimit([...uploads], concurrency, async ([sha, bytes]) => {
       const key = blobKey(vaultId, sha)
       if (uploaded.has(key)) return
+      if (!(bytes instanceof Uint8Array)) {
+        if (!store.presign) throw new S3SyncError('This bucket cannot take a file sent by link.', 500, 'SYNC_INTERNAL')
+        // Unconditional: the key is the bytes' hash, so a second copy is the same file.
+        await bytes.source.put(await store.presign('PUT', key, { expiresSeconds: UPLOAD_LINK_SECONDS }))
+        uploaded.add(key)
+        return
+      }
       try {
         await store.put(key, bytes, { ifNoneMatch: '*', contentType: 'application/octet-stream' })
       } catch (error) {
@@ -620,6 +680,39 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
 
   async function contentOf(vaultId: string, item: S3SyncItem): Promise<CloudSyncContent> {
     return contentFromBytes(item, await readBlob(vaultId, item.sha256))
+  }
+
+  /** On once the coordinator has negotiated references with this remote. */
+  let referencesActive = false
+
+  function contentRef(itemId: string, revision: number, item: Pick<S3SyncItem, 'encoding' | 'sha256' | 'byte_length' | 'media_type'>): CloudSyncContentReference {
+    return {
+      item_id: itemId,
+      revision,
+      encoding: item.encoding as CloudSyncContentEncoding,
+      sha256: item.sha256,
+      byte_length: item.byte_length,
+      media_type: item.media_type
+    }
+  }
+
+  function inlineLimit(requested?: number): number {
+    const limit = requested ?? options.maxInlineBytes ?? DEFAULT_MAX_INLINE_BYTES
+    return Math.min(Math.max(0, limit), MAX_INLINE_BYTES)
+  }
+
+  /** The item's revision as the log or index recorded it, for a signed link. */
+  async function findRevision(vaultId: string, itemId: string, revision: number): Promise<S3SyncItem | null> {
+    const known = states.get(vaultId)?.items.get(itemId)
+    if (known && known.revision === revision) return known
+    const current = (await refresh(vaultId)).items.get(itemId)
+    if (current && current.revision === revision) return current
+    for (const record of await recordsAfter(vaultId, 0)) {
+      for (const change of record.changes) {
+        if (change.item_id === itemId && change.revision === revision && change.type !== 'delete') return change
+      }
+    }
+    return null
   }
 
   function manifestItem(item: S3SyncItem): CloudSyncManifestItem {
@@ -637,7 +730,37 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
   return {
     itemContentConcurrency: concurrency,
 
+    async negotiateContentReferences() {
+      referencesActive = false
+      if (!options.contentReferences || !store.presign) return false
+      // Native downloads take https only; a plain-http endpoint (a local
+      // MinIO) keeps every file inline.
+      const probe = await store.presign('GET', `${root('probe')}vault.json`, { expiresSeconds: 60 })
+      if (!probe.url.startsWith('https://')) return false
+      referencesActive = true
+      return true
+    },
+
+    async download(vaultId, itemId, revision): Promise<CloudSyncDownloadResponse> {
+      if (!referencesActive || !store.presign) {
+        throw new S3SyncError('Negotiate content references before asking for a download link.', 400, 'VALIDATION_FAILED')
+      }
+      const item = await findRevision(vaultId, itemId, revision)
+      if (!item) throw new S3SyncError(`Revision ${revision} of this file is not in the sync bucket.`, 404, 'REVISION_NOT_RETAINED')
+      const signed = await store.presign('GET', blobKey(vaultId, item.sha256), { expiresSeconds: DOWNLOAD_LINK_SECONDS })
+      const { item_id: _id, revision: _revision, ...content } = contentRef(itemId, revision, item)
+      return {
+        data: {
+          item_id: itemId,
+          revision,
+          content,
+          download: { method: 'GET', url: signed.url, headers: { ...signed.headers }, expires_at: signed.expiresAt.toISOString() }
+        }
+      }
+    },
+
     reset() {
+      referencesActive = false
       states.clear()
       logKeys.clear()
       uploaded.clear()
@@ -661,9 +784,16 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
         cloudSyncPathKey(a.path) < cloudSyncPathKey(b.path) ? -1 : 1
       )
       const slice = all.slice((page - 1) * perPage, page * perPage)
+      const inline = inlineLimit(manifestOptions.maxInlineBytes)
       const data = await mapLimit(slice, concurrency, async (item) => {
         const entry = manifestItem(item)
-        if (manifestOptions.includeContent) entry.content = await contentOf(vaultId, item)
+        if (referencesActive) {
+          // Every item names its bytes; small ones also carry them when asked.
+          if (manifestOptions.includeContent && item.byte_length <= inline) entry.content = await contentOf(vaultId, item)
+          else entry.content_ref = contentRef(item.item_id, item.revision, item)
+        } else if (manifestOptions.includeContent) {
+          entry.content = await contentOf(vaultId, item)
+        }
         return entry
       })
       return {
@@ -673,13 +803,17 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
       }
     },
 
-    async changes(vaultId, after, limit = DEFAULT_CHANGE_LIMIT) {
+    async changes(vaultId, after, limit = DEFAULT_CHANGE_LIMIT, contentOptions: CloudSyncContentRequestOptions = {}) {
       // Pick the page from the log first (each change records its byte
-      // length), then fetch its files' bytes several at a time.
+      // length), then fetch its files' bytes several at a time. With
+      // references on, a file above the inline limit goes by link instead.
       const page = await pickChanges(vaultId, after, limit)
+      const inline = referencesActive ? inlineLimit(contentOptions.maxInlineBytes) : Infinity
       const out = await mapLimit(page.picked, concurrency, async (change): Promise<CloudSyncChange> => {
         const entry = changeEntry(change)
-        if (change.type === 'upsert') entry.content = contentFromBytes(change, await readBlob(vaultId, change.sha256))
+        if (change.type !== 'upsert') return entry
+        if (change.byte_length <= inline) entry.content = contentFromBytes(change, await readBlob(vaultId, change.sha256))
+        else entry.content_ref = contentRef(change.item_id, change.revision, change)
         return entry
       })
       return { data: out, cursor: page.cursor, has_more: page.more }
@@ -691,16 +825,7 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
       const page = await pickChanges(vaultId, after, limit)
       const data = page.picked.map((change): CloudSyncChange => {
         const entry = changeEntry(change)
-        if (change.type === 'upsert') {
-          entry.content_ref = {
-            item_id: change.item_id,
-            revision: change.revision,
-            encoding: change.encoding as CloudSyncContentEncoding,
-            sha256: change.sha256,
-            byte_length: change.byte_length,
-            media_type: change.media_type
-          }
-        }
+        if (change.type === 'upsert') entry.content_ref = contentRef(change.item_id, change.revision, change)
         return entry
       })
       return { data, cursor: page.cursor, has_more: page.more }
@@ -736,7 +861,12 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
       )
     },
 
-    async revision(vaultId, itemId, revision): Promise<CloudSyncRevisionResponse> {
+    async revision(vaultId, itemId, revision, contentOptions: CloudSyncContentRequestOptions = {}): Promise<CloudSyncRevisionResponse> {
+      const inline = referencesActive ? inlineLimit(contentOptions.maxInlineBytes) : Infinity
+      const body = async (item: S3SyncItem) =>
+        item.byte_length <= inline
+          ? { content: await contentOf(vaultId, item) }
+          : { content: null, content_ref: contentRef(itemId, revision, item) }
       // A revision's bytes never change once written, so an index this run
       // already holds answers without listing the log again: a first sync
       // asks for every missing file this way, and a LIST per file doubled
@@ -752,7 +882,7 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
             path: current.path,
             kind: current.kind,
             deleted: false,
-            content: await contentOf(vaultId, current)
+            ...(await body(current))
           }
         }
       }
@@ -767,7 +897,7 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
               path: change.path,
               kind: change.kind,
               deleted,
-              content: deleted ? null : contentFromBytes(change, await readBlob(vaultId, change.sha256))
+              ...(deleted ? { content: null } : await body(change))
             }
           }
         }

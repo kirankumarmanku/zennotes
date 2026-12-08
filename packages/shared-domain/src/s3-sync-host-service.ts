@@ -19,7 +19,7 @@ import {
   type S3Credentials,
   type S3ObjectStore
 } from './s3-object-store'
-import { createS3SyncRemote, ensureS3SyncVault, S3SyncError, type S3SyncRemote } from './s3-sync-remote'
+import { createS3SyncRemote, ensureS3SyncVault, S3SyncError, type S3SyncRemote, type S3SyncUploadSource } from './s3-sync-remote'
 import {
   readZotlyLegacyNotes,
   ZOTLY_LEGACY_PREFIX,
@@ -145,6 +145,11 @@ export interface S3SyncHostServiceDependencies {
    *  files out of the content it sends (the desktop). The phones leave it
    *  out and every upload is decoded from its inline data. */
   resolveContent?(content: CloudSyncContent): Promise<Uint8Array>
+  /** Offer Cloud's content-reference protocol, so files move by signed link
+   *  through the host's native HTTP (the phones). See S3SyncRemoteOptions. */
+  contentReferences?: boolean
+  /** The native source of a large file the scanner left on disk (the phones). */
+  uploadSource?(content: CloudSyncContent): S3SyncUploadSource | null
   /** The phones send S3 requests through their native HTTP, outside CORS. */
   fetchImplementation?: typeof fetch
   /** Why this vault already syncs elsewhere (Cloud, iCloud), or null. */
@@ -569,7 +574,9 @@ export class S3SyncHostService {
     const remote = createS3SyncRemote({
       store,
       prefix: settings.prefix,
-      ...(this.dependencies.resolveContent ? { resolveContent: this.dependencies.resolveContent } : {})
+      ...(this.dependencies.resolveContent ? { resolveContent: this.dependencies.resolveContent } : {}),
+      ...(this.dependencies.contentReferences ? { contentReferences: true } : {}),
+      ...(this.dependencies.uploadSource ? { uploadSource: this.dependencies.uploadSource } : {})
     })
     this.remotes.set(vault.key, { fingerprint, remote })
     return remote
