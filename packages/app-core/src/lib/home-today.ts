@@ -30,6 +30,45 @@ export function meetingsAhead(meetings: readonly CalendarMeeting[], now: Date): 
   return meetings.filter((meeting) => !meeting.allDay && Date.parse(meeting.start) > at).length
 }
 
+/**
+ * Which tasks Home lists: what is due today or overdue, and with nothing due
+ * today, what is coming up on a later day. A task only shows with a day on it,
+ * written on its line or taken from the daily note it sits in (the caller
+ * applies `inferDailyTaskDueDates` first). Open tasks with no date in any
+ * other note stay in the Tasks view: Kiran found them cluttering Home
+ * (2026-12-08), where they used to stand in when nothing was due.
+ */
+export function homeTaskList<T>(
+  groups: { today: readonly T[]; upcoming: readonly T[] },
+  dayOf: (task: T) => string | undefined = () => undefined
+): {
+  tasks: readonly T[]
+  comingUp: boolean
+} {
+  if (groups.today.length > 0) return { tasks: groups.today, comingUp: false }
+  // Soonest first; the sort is stable, so one day keeps the Tasks view's order.
+  const tasks = groups.upcoming
+    .map((task, i) => ({ task, i, day: dayOf(task) ?? '9999-99-99' }))
+    .sort((a, b) => (a.day !== b.day ? (a.day < b.day ? -1 : 1) : a.i - b.i))
+    .map((entry) => entry.task)
+  return { tasks, comingUp: tasks.length > 0 }
+}
+
+/** The short day a coming-up task sits on, beside its note ("Thu, Dec 10"). */
+export function comingUpDayLabel(iso: string, now: Date): string {
+  const [y, m, d] = iso.split('-').map(Number)
+  if (!y || !m || !d) return iso
+  const day = new Date(y, m - 1, d)
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
+  if (day.getTime() === tomorrow.getTime()) return 'Tomorrow'
+  return day.toLocaleDateString('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    ...(y !== now.getFullYear() ? { year: 'numeric' } : {})
+  })
+}
+
 function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? '' : 's'}`
 }

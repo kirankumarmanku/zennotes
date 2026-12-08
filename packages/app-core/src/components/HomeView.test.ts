@@ -194,33 +194,73 @@ describe('HomeView: Tasks leaves empty tasks out (#1026)', () => {
     expect(section().textContent).not.toContain('overdue')
   })
 
-  it('shows open tasks without a date when nothing is due today, instead of all clear', () => {
+  it('shows what is coming up when nothing is due today, never tasks without a date', () => {
     useStore.setState({
       hideEmptyTasks: true,
       vaultTasks: [
         task('later', 'Plan the trip', isoOffset(3)),
+        task('soon', 'Pick up the parcel', isoOffset(1)),
         task('old-1', 'Fix the bike'),
         task('old-2', 'Read the lease'),
-        { ...task('done', 'Pay rent'), checked: true }
+        { ...task('done', 'Pay rent', isoOffset(2)), checked: true }
       ]
     })
     act(() => root.render(createElement(HomeView, { sidebarOpen: true, onShowSidebar: () => {} })))
-    expect(section().textContent).toContain('Nothing due today. Open tasks without a date:')
+    expect(section().textContent).toContain('Nothing due today. Coming up:')
     expect(rows()).toHaveLength(2)
-    expect(rows().join(' ')).toContain('Fix the bike')
-    expect(rows().join(' ')).toContain('Read the lease')
-    expect(section().textContent).not.toContain('All clear')
+    expect(rows()[0]).toContain('Pick up the parcel')
+    expect(rows()[0]).toContain('Tomorrow')
+    expect(rows()[1]).toContain('Plan the trip')
+    expect(rows().join(' ')).not.toContain('Fix the bike')
+    expect(rows().join(' ')).not.toContain('Read the lease')
   })
 
-  it('keeps undated tasks off Home while something is due today or overdue', () => {
+  it('says all clear when the only open tasks have no date and sit outside a daily note', () => {
     useStore.setState({
       hideEmptyTasks: true,
-      vaultTasks: [task('late', 'Renew the passport', isoOffset(-2)), task('old', 'Fix the bike')]
+      vaultTasks: [task('old-1', 'Fix the bike'), task('old-2', 'Read the lease')]
+    })
+    act(() => root.render(createElement(HomeView, { sidebarOpen: true, onShowSidebar: () => {} })))
+    expect(rows()).toHaveLength(0)
+    expect(section().textContent).toContain('No open tasks. All clear.')
+    expect(section().textContent).not.toContain('Coming up')
+  })
+
+  it("lists an undated task in today's daily note, and leaves one in another note out", () => {
+    const now = new Date()
+    const todayIso = isoOffset(0)
+    const dailyPath = `inbox/Daily Notes/${todayIso}.md`
+    useStore.setState({
+      hideEmptyTasks: true,
+      notes: [{ ...note(todayIso, now.getTime()), path: dailyPath, folder: 'inbox' }],
+      vaultSettings: {
+        ...useStore.getState().vaultSettings,
+        dailyNotes: { ...useStore.getState().vaultSettings.dailyNotes, enabled: true }
+      },
+      vaultTasks: [
+        { ...task('day', 'Call Sam'), sourcePath: dailyPath, noteTitle: todayIso },
+        task('other', 'Fix the bike')
+      ]
+    })
+    act(() => root.render(createElement(HomeView, { sidebarOpen: true, onShowSidebar: () => {} })))
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0]).toContain('Call Sam')
+    expect(section().textContent).not.toContain('Fix the bike')
+  })
+
+  it('keeps upcoming tasks off Home while something is due today or overdue', () => {
+    useStore.setState({
+      hideEmptyTasks: true,
+      vaultTasks: [
+        task('late', 'Renew the passport', isoOffset(-2)),
+        task('later', 'Plan the trip', isoOffset(3)),
+        task('old', 'Fix the bike')
+      ]
     })
     act(() => root.render(createElement(HomeView, { sidebarOpen: true, onShowSidebar: () => {} })))
     expect(rows()).toHaveLength(1)
     expect(rows()[0]).toContain('Renew the passport')
-    expect(section().textContent).not.toContain('Open tasks without a date')
+    expect(section().textContent).not.toContain('Coming up')
   })
 
   it('loads tasks when a vault opens under a Home that is already showing', () => {

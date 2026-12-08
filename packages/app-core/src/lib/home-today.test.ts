@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import type { CalendarMeeting } from '@zennotes/bridge-contract/calendar'
-import { dailyNotePreview, daySummary, meetingsAhead, meetingsOnDay, msUntilNextDay } from './home-today'
+import {
+  comingUpDayLabel,
+  dailyNotePreview,
+  daySummary,
+  homeTaskList,
+  meetingsAhead,
+  meetingsOnDay,
+  msUntilNextDay
+} from './home-today'
 
 function meeting(key: string, start: string, end: string, extra: Partial<CalendarMeeting> = {}): CalendarMeeting {
   return {
@@ -70,5 +78,37 @@ describe('dailyNotePreview', () => {
 describe('msUntilNextDay', () => {
   it('is the time to the next local midnight', () => {
     expect(msUntilNextDay(new Date(2026, 10, 27, 23, 0))).toBe(60 * 60 * 1000)
+  })
+})
+
+describe('homeTaskList: only tasks with a day on them (Kiran, 2026-12-08)', () => {
+  it("lists today's group while it has anything", () => {
+    expect(homeTaskList({ today: ['a'], upcoming: ['b'] })).toEqual({ tasks: ['a'], comingUp: false })
+  })
+
+  it('falls back to what is coming up on a later day, soonest first', () => {
+    const day: Record<string, string> = { b: '2026-12-12', c: '2026-12-09', d: '2026-12-12' }
+    expect(homeTaskList({ today: [], upcoming: ['b', 'c', 'd'] }, (t) => day[t])).toEqual({
+      tasks: ['c', 'b', 'd'],
+      comingUp: true
+    })
+  })
+
+  it('lists nothing when neither group has a task', () => {
+    expect(homeTaskList({ today: [], upcoming: [] })).toEqual({ tasks: [], comingUp: false })
+  })
+})
+
+describe('comingUpDayLabel', () => {
+  const now = new Date(2026, 11, 8, 9, 30)
+  it('says Tomorrow for the next day', () => {
+    expect(comingUpDayLabel('2026-12-09', now)).toBe('Tomorrow')
+  })
+  it('gives the weekday and date further out, with the year only when it differs', () => {
+    expect(comingUpDayLabel('2026-12-11', now)).toBe('Fri, Dec 11')
+    expect(comingUpDayLabel('2027-01-04', now)).toBe('Mon, Jan 4, 2027')
+  })
+  it('passes through something that is not a date', () => {
+    expect(comingUpDayLabel('', now)).toBe('')
   })
 })

@@ -2,6 +2,7 @@ import { getKeymapDisplay } from '../lib/keymaps'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { NoteMeta } from '@shared/ipc'
 import { filterTasksForDisplay, inferDailyTaskDueDates, type VaultTask } from '@shared/tasks'
+import { taskDay } from '@shared/task-planning'
 import { useStore } from '../store'
 import { computeTasksRender } from '../lib/tasks-filter'
 import {
@@ -11,7 +12,9 @@ import {
   useCalendarMeetings
 } from '../lib/calendar-meetings'
 import {
+  comingUpDayLabel,
   daySummary,
+  homeTaskList,
   meetingsAhead,
   meetingsOnDay,
   msUntilNextDay
@@ -323,9 +326,10 @@ export function HomeView({
   // due date instead (#990), so Home applies the same daily-note dates. Empty
   // tasks stay out on the Tasks views' switch (#1026), from the rows, the
   // overdue badge and the "+N more" alike.
-  // With nothing due today or overdue, Home shows the open tasks that have no
-  // date instead, so it never says "All clear" over a list of open work.
-  const { today, undated, overdueCount } = useMemo(() => {
+  // With nothing due today or overdue, Home shows what is coming up on a
+  // later day. A task with no day on it, from any note but a daily note, stays
+  // off Home (it lives in the Tasks view), so Home lists only dated work.
+  const { today, upcoming, overdueCount } = useMemo(() => {
     const dueByPath = buildDailyNoteDateByPath(notes, vaultSettings)
     const shown = filterTasksForDisplay(vaultTasks, showArchivedTasks)
     const render = computeTasksRender(
@@ -336,13 +340,14 @@ export function HomeView({
     )
     return {
       today: render.groups.today,
-      undated: render.groups.undated,
+      upcoming: render.groups.upcoming,
       overdueCount: render.groups.overdueCount
     }
   }, [vaultTasks, showArchivedTasks, hideEmptyTasks, now, notes, vaultSettings])
 
-  const showingUndated = today.length === 0 && undated.length > 0
-  const homeTasks = showingUndated ? undated : today
+  const { tasks: homeTasks, comingUp } = homeTaskList({ today, upcoming }, (task) =>
+    taskDay(task, noteTitleForDate(todayDate))
+  )
   const visibleTasks = homeTasks.slice(0, MAX_TASKS)
   const hiddenTaskCount = homeTasks.length - visibleTasks.length
   const summary = daySummary({
@@ -505,9 +510,9 @@ export function HomeView({
               ) : null
             }
           />
-          {showingUndated && (
-            <p className="mt-1.5 px-3 text-xs text-ink-400" data-home-tasks-undated>
-              Nothing due today. Open tasks without a date:
+          {comingUp && (
+            <p className="mt-1.5 px-3 text-xs text-ink-400" data-home-tasks-coming-up>
+              Nothing due today. Coming up:
             </p>
           )}
           {visibleTasks.length > 0 ? (
@@ -536,6 +541,11 @@ export function HomeView({
                       interactiveLinks={false}
                       className="min-w-0 flex-1 truncate text-sm text-ink-800"
                     />
+                    {comingUp && (
+                      <span className="shrink-0 text-xs text-ink-500" data-home-task-day>
+                        {comingUpDayLabel(taskDay(task, noteTitleForDate(todayDate)) ?? '', todayDate)}
+                      </span>
+                    )}
                     <span className="shrink-0 truncate text-xs text-ink-400">{task.noteTitle}</span>
                   </button>
                 </li>
