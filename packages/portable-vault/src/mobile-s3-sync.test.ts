@@ -104,6 +104,40 @@ describe('mobile S3 sync', () => {
       assert.equal(reads(phone.vault), before)
     })
 
+    it('a run with nothing new reads nothing from the bucket but the log listing', async () => {
+      const phone = device('iPhone', 'phone/vault')
+      for (let index = 0; index < 20; index += 1) phone.vault.fs.put(`inbox/note-${index}.md`, `note ${index}\n`)
+      await saveMobileS3Sync(phone.vault, { ...input })
+      await syncMobileS3Vault(phone.vault)
+
+      // Count what the bucket hands out from here on.
+      const fetched: string[] = []
+      const get = bucket.get.bind(bucket)
+      bucket.get = async (key) => {
+        fetched.push(key)
+        return await get(key)
+      }
+      const result = await syncMobileS3Vault(phone.vault)
+      assert.deepEqual([result.pulled, result.pushed], [0, 0])
+      // No snapshot, log entry or file: the kept index is current.
+      assert.deepEqual(
+        fetched.filter((key) => /\/(snapshots|log|blobs)\//.test(key)),
+        []
+      )
+      bucket.get = get
+
+      // Another device's edit still arrives through the kept index. (A
+      // second vault on this host stands in for the Mac, so the phone keeps
+      // the same service and its kept index.)
+      const mac = new PortableVault('Notes', new MemoryVaultFileSystem('mac/vault'))
+      await saveMobileS3Sync(mac, input)
+      await mac.fs.writeText('inbox/note-3.md', 'edited on the Mac\n')
+      await syncMobileS3Vault(mac)
+      const back = await syncMobileS3Vault(phone.vault)
+      assert.equal(back.pulled, 1)
+      assert.equal(await phone.vault.fs.readText('inbox/note-3.md'), 'edited on the Mac\n')
+    })
+
     it('reads and sends a note edited on the phone, and only that one', async () => {
       const phone = device('iPhone', 'phone/vault')
       phone.vault.fs.put('inbox/a.md', 'a\n')
