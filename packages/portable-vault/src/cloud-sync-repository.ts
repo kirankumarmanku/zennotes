@@ -78,6 +78,20 @@ export interface ScanCacheStore {
   saveCache(cache: ScanCache): Promise<void>
 }
 
+export interface CachedCloudSyncRepositoryOptions {
+  /**
+   * Whether a file the scan finds changed on this device counts as a change
+   * the app must re-read (true by default, as for Cloud). The phones' S3 sync
+   * turns it off: the files a scan finds changed are nearly always the notes
+   * the app itself just saved, and the re-read is the whole vault (every
+   * note, task, template, database and open note's comments), which made
+   * each pause in typing rebuild the app a few seconds later. What sync
+   * writes to disk still counts, and edits made outside the app show when it
+   * comes back to the screen, as they do in a vault that does not sync.
+   */
+  refreshAfterLocalEdits?: boolean
+}
+
 export class CachedCloudSyncRepository extends PortableCloudSyncRepository {
   private readonly contentFiles: NativeCloudSyncContent
   private readonly heldBackSeeds: HeldBackSeeds
@@ -86,7 +100,8 @@ export class CachedCloudSyncRepository extends PortableCloudSyncRepository {
     fs: PortableCloudSyncFileSystem,
     private readonly native: CloudSyncNativeFiles,
     private readonly store: ScanCacheStore,
-    private readonly onChanged: () => void = () => {}
+    private readonly onChanged: () => void = () => {},
+    options: CachedCloudSyncRepositoryOptions = {}
   ) {
     const contentFiles = new NativeCloudSyncContent(fs, native)
     const heldBackSeeds: HeldBackSeeds = new Map()
@@ -102,11 +117,16 @@ export class CachedCloudSyncRepository extends PortableCloudSyncRepository {
         // A staged publish keeps its own rollback copy, so the next read or
         // write looks for one again.
         applyStagedCloudContent: async (...[change, previous, file]: Parameters<NativeCloudStaging['apply']>) => {
+          // A natively downloaded file lands on disk without the tracked
+          // writes, so it is marked here (before the write: a native write
+          // can change the disk before it rejects).
+          onChanged()
           try {
             return await staging.apply(change, previous ?? heldBackSeedAsTracked(heldBackSeeds, change), file)
           } finally { contentFiles.recheckRecovery() }
         },
         resolveStagedCloudConflict: async (input: Parameters<NativeCloudStaging['resolve']>[0]) => {
+          onChanged()
           try { return await staging.resolve(input) } finally { contentFiles.recheckRecovery() }
         }
       } : {}),
@@ -122,12 +142,19 @@ export class CachedCloudSyncRepository extends PortableCloudSyncRepository {
       writeContent: (path: string, content: CloudSyncContent) => contentFiles.write(path, content)
     }
     super(sourceAwareFs)
+    this.refreshAfterLocalEdits = options.refreshAfterLocalEdits ?? true
     this.contentFiles = contentFiles
     this.heldBackSeeds = heldBackSeeds
     this.staging = staging
   }
 
   private readonly staging: NativeCloudStaging | null
+  private readonly refreshAfterLocalEdits: boolean
+  private cacheMisses = 0
+
+  private localEditFound(): void {
+    if (this.refreshAfterLocalEdits) this.onChanged()
+  }
 
   override async matchesCloudContent(path: string, reference: Parameters<NativeCloudStaging['matches']>[1]): Promise<boolean> {
     return this.staging ? this.staging.matches(path, reference) : super.matchesCloudContent(path, reference)
@@ -142,10 +169,16 @@ export class CachedCloudSyncRepository extends PortableCloudSyncRepository {
     const firstSync = await this.store.isFirstSync().catch(() => false)
     const nextCache: ScanCache = {}
     const items: CloudSyncLocalItem[] = []
+    this.cacheMisses = 0
     await this.walkCached('', trackedSha, cache, nextCache, items)
-    if (Object.keys(cache).some((path) => !nextCache[path])) this.onChanged()
+    const gone = Object.keys(cache).some((path) => !nextCache[path])
+    if (gone) this.localEditFound()
     // Cache loss is only a slow next scan, never let it fail the sync run.
-    await this.store.saveCache(nextCache).catch(() => {})
+    // A scan that found every file as it was leaves the cache as it was, so
+    // a quiet minute writes nothing.
+    if (gone || this.cacheMisses > 0 || !savedCacheEquals(cache, nextCache)) {
+      await this.store.saveCache(nextCache).catch(() => {})
+    }
     this.heldBackSeeds.clear()
     return items
       .filter((item) => {
@@ -196,9 +229,10 @@ export class CachedCloudSyncRepository extends PortableCloudSyncRepository {
         continue
       }
 
+      this.cacheMisses += 1
       const item = await this.readItemFresh(path, entry.uri)
       if (!cached || cached.mtime !== entry.mtime || cached.size !== entry.size || cached.sha256 !== item.content.sha256) {
-        this.onChanged()
+        this.localEditFound()
       }
       // Never seed a reusable fingerprint from an unstable native read.
       // Unknown provider timestamps are deliberately always cache misses.
@@ -429,6 +463,12 @@ export function trackedShaByPath(state: CloudSyncState | null): Map<string, stri
     if (paths.has(path) || hashes.has(hash)) out.delete(path)
   }
   return out
+}
+
+/** Same paths, each hit carried over as it was. */
+function savedCacheEquals(before: ScanCache, after: ScanCache): boolean {
+  const keys = Object.keys(after)
+  return keys.length === Object.keys(before).length && keys.every((path) => before[path] === after[path])
 }
 
 export function validFingerprint(entry: { mtime?: number; size?: number }): boolean {

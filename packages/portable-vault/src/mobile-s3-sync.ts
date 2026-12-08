@@ -160,7 +160,12 @@ function hostService(): S3SyncHostService {
               // A Welcome note nobody touched waits for the bucket's copy on a
               // vault's first sync, as it does for Cloud.
               isFirstSync: async () => (await states.load(settings.vaultId)) === null
-            }, changes.markChanged)
+            }, changes.markChanged, {
+              // The notes a scan finds changed are the ones the app just
+              // saved: re-reading the whole vault for them after every pause
+              // in typing kept the phone busy and warm.
+              refreshAfterLocalEdits: false
+            })
           : new S3ScanCachedRepository(changes.fs, files, cache)
       return new CloudSyncCoordinator(
         settings.vaultId,

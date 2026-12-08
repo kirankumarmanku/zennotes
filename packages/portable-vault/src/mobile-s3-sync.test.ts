@@ -11,6 +11,7 @@ import { installTestHost, RecordingHttp, type TestHost } from '../test/test-host
 import type { CloudDownloadToFile, CloudFileFingerprint } from './host'
 import { MemoryVaultFileSystem } from './memory-fs'
 import { PortableVault } from './vault-fs'
+import { onVaultChange } from './events'
 import {
   configureMobileS3Sync,
   disconnectMobileS3Sync,
@@ -341,6 +342,80 @@ describe('mobile S3 sync', () => {
       const landed = Buffer.from(await mac.fs.readBase64('scans/receipt.pdf'), 'base64')
       assert.equal(createHash('sha256').update(landed).digest('hex'), sha)
     }, 30_000)
+
+    it("sends the phone's own saves without re-reading the whole vault, and stays quiet when nothing changed", async () => {
+      const folder = new NativeS3Folder('phone/vault')
+      folder.put('a.md', 'a\n')
+      folder.put('b.md', 'b\n')
+      const phone = nativePhone(folder)
+      const mac = macVault()
+      await saveMobileS3Sync(phone.vault, input)
+
+      const resyncs: string[] = []
+      const stop = onVaultChange((event) => {
+        if (event.scope === 'resync') resyncs.push(event.path)
+      })
+      const cacheWrites: string[] = []
+      const write = phone.host.storage.write.bind(phone.host.storage)
+      phone.host.storage.write = async (key: string, value: string) => {
+        if (key.includes('/scan-cache/')) cacheWrites.push(key)
+        return write(key, value)
+      }
+      try {
+        // A quiet minute: nothing read, nothing rebuilt, the cache left alone.
+        folder.inlineReads.length = 0
+        await syncMobileS3Vault(phone.vault)
+        assert.deepEqual(folder.inlineReads, [])
+        assert.deepEqual(resyncs, [])
+        assert.deepEqual(cacheWrites, [])
+
+        // A note saved on the phone goes up, and the app, which saved it,
+        // is not asked to re-read every note for it.
+        await folder.writeText('a.md', 'a, typed on the phone\n')
+        await syncMobileS3Vault(phone.vault)
+        assert.deepEqual(folder.inlineReads, ['a.md'])
+        assert.deepEqual(resyncs, [])
+        assert.equal(cacheWrites.length, 1)
+        await saveMobileS3Sync(mac, input)
+        assert.equal(await mac.fs.readText('a.md'), 'a, typed on the phone\n')
+
+        // A note that came down from the bucket still shows at once.
+        await mac.fs.writeText('b.md', 'b, from the Mac\n')
+        await syncMobileS3Vault(mac)
+        // (The Mac's vault shares this host's change feed.)
+        resyncs.length = 0
+        await syncMobileS3Vault(phone.vault)
+        assert.equal(await folder.readText('b.md'), 'b, from the Mac\n')
+        assert.equal(resyncs.length, 1)
+      } finally {
+        stop()
+      }
+    })
+
+    it('shows a large note it downloaded natively in the same run', async () => {
+      const folder = new NativeS3Folder('phone/vault')
+      const phone = nativePhone(folder)
+      const mac = macVault()
+      mac.fs.put('small.md', 'hello\n')
+      await saveMobileS3Sync(mac, input)
+      await saveMobileS3Sync(phone.vault, input)
+
+      const resyncs: string[] = []
+      const stop = onVaultChange((event) => {
+        if (event.scope === 'resync') resyncs.push(event.path)
+      })
+      try {
+        await mac.fs.writeText('big.md', big('c'))
+        await syncMobileS3Vault(mac)
+        resyncs.length = 0
+        await syncMobileS3Vault(phone.vault)
+        assert.equal(folder.downloads.length, 1)
+        assert.equal(await folder.readText('big.md'), big('c'))
+        assert.equal(resyncs.length, 1)
+      } finally {
+        stop()
+      }
+    })
   })
 
   it('disconnect forgets the secret and the engine state but leaves the bucket', async () => {
