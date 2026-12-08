@@ -324,6 +324,8 @@ describe('mobile S3 sync', () => {
       assert.equal(await mac.fs.readText('mine.md'), 'from the phone\n')
     })
 
+    // 6 MiB is hashed, base64'd and copied several times, which can take
+    // longer than vitest's 5 s default on a busy hosted runner.
     it('sends a file over 5 MiB by native PUT without reading it into the web view', async () => {
       const folder = new NativeS3Folder('phone/vault')
       const scan = new Uint8Array(6 * 1024 * 1024).map((_, index) => (index * 31) % 251)
@@ -338,7 +340,7 @@ describe('mobile S3 sync', () => {
       await saveMobileS3Sync(mac, input)
       const landed = Buffer.from(await mac.fs.readBase64('scans/receipt.pdf'), 'base64')
       assert.equal(createHash('sha256').update(landed).digest('hex'), sha)
-    })
+    }, 30_000)
   })
 
   it('disconnect forgets the secret and the engine state but leaves the bucket', async () => {
