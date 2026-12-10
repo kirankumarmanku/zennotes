@@ -50,6 +50,9 @@ describe('config persistence', () => {
       zoomFactor: 1,
       quickCaptureHotkey: 'CommandOrControl+Shift+Space',
       quickCapturePinned: false,
+      quickCaptureAlwaysPinned: false,
+      quickCaptureSidePanel: false,
+      quickCaptureVaultRoot: null,
       cliAutoUpdate: true,
       keepRunningInTray: false
     })
@@ -78,6 +81,9 @@ describe('config persistence', () => {
       zoomFactor: 1,
       quickCaptureHotkey: 'CommandOrControl+Shift+Space',
       quickCapturePinned: false,
+      quickCaptureAlwaysPinned: false,
+      quickCaptureSidePanel: false,
+      quickCaptureVaultRoot: null,
       cliAutoUpdate: true,
       keepRunningInTray: false
     })
@@ -94,6 +100,9 @@ describe('config persistence', () => {
       zoomFactor: 1,
       quickCaptureHotkey: 'CommandOrControl+Shift+Space',
       quickCapturePinned: false,
+      quickCaptureAlwaysPinned: false,
+      quickCaptureSidePanel: false,
+      quickCaptureVaultRoot: null,
       cliAutoUpdate: true,
       keepRunningInTray: false
     })
@@ -135,6 +144,9 @@ describe('config persistence', () => {
       zoomFactor: 1,
       quickCaptureHotkey: 'CommandOrControl+Shift+Space',
       quickCapturePinned: false,
+      quickCaptureAlwaysPinned: false,
+      quickCaptureSidePanel: false,
+      quickCaptureVaultRoot: null,
       cliAutoUpdate: true,
       keepRunningInTray: false
     })
@@ -167,6 +179,9 @@ describe('config persistence', () => {
       zoomFactor: 1,
       quickCaptureHotkey: 'CommandOrControl+Shift+Space',
       quickCapturePinned: false,
+      quickCaptureAlwaysPinned: false,
+      quickCaptureSidePanel: false,
+      quickCaptureVaultRoot: null,
       cliAutoUpdate: true,
       keepRunningInTray: false
     })
@@ -186,6 +201,9 @@ describe('config persistence', () => {
       zoomFactor: 1,
       quickCaptureHotkey: 'CommandOrControl+Shift+Space',
       quickCapturePinned: false,
+      quickCaptureAlwaysPinned: false,
+      quickCaptureSidePanel: false,
+      quickCaptureVaultRoot: null,
       cliAutoUpdate: true,
       keepRunningInTray: false
     })
@@ -200,6 +218,9 @@ describe('config persistence', () => {
       zoomFactor: 1,
       quickCaptureHotkey: 'CommandOrControl+Shift+Space',
       quickCapturePinned: false,
+      quickCaptureAlwaysPinned: false,
+      quickCaptureSidePanel: false,
+      quickCaptureVaultRoot: null,
       cliAutoUpdate: true,
       keepRunningInTray: false
     })
@@ -225,6 +246,9 @@ describe('config persistence', () => {
       zoomFactor: 1,
       quickCaptureHotkey: 'CommandOrControl+Shift+Space',
       quickCapturePinned: false,
+      quickCaptureAlwaysPinned: false,
+      quickCaptureSidePanel: false,
+      quickCaptureVaultRoot: null,
       cliAutoUpdate: true,
       keepRunningInTray: false
     })
@@ -251,6 +275,9 @@ describe('config persistence', () => {
       zoomFactor: 1,
       quickCaptureHotkey: 'CommandOrControl+Shift+Space',
       quickCapturePinned: false,
+      quickCaptureAlwaysPinned: false,
+      quickCaptureSidePanel: false,
+      quickCaptureVaultRoot: null,
       cliAutoUpdate: true,
       keepRunningInTray: false
     })

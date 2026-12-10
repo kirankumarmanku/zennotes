@@ -232,6 +232,8 @@ export const IPC = {
   APP_GET_QUICK_CAPTURE_HOTKEY_PROBLEM: 'app:get-quick-capture-hotkey-problem',
   APP_GET_QUICK_CAPTURE_PINNED: 'app:get-quick-capture-pinned',
   APP_SET_QUICK_CAPTURE_PINNED: 'app:set-quick-capture-pinned',
+  APP_GET_QUICK_CAPTURE_OPTIONS: 'app:get-quick-capture-options',
+  APP_SET_QUICK_CAPTURE_OPTIONS: 'app:set-quick-capture-options',
   APP_GET_KEEP_RUNNING_IN_TRAY: 'app:get-keep-running-in-tray',
   APP_SET_KEEP_RUNNING_IN_TRAY: 'app:set-keep-running-in-tray',
   APP_TRAY_SYNC_STATUS: 'app:tray-sync-status',
@@ -1089,6 +1091,17 @@ export interface MoveExternalFileResult {
 export type ExternalFileLink =
   | { kind: 'wikilink'; target: string }
   | { kind: 'href'; href: string }
+
+/** Quick capture choices kept on this machine (Zotly). */
+export interface QuickCaptureOptions {
+  /** Quick Note opens pinned every time, whatever the pin was last left at. */
+  alwaysPinned: boolean
+  /** The calendar and tasks side view shows beside the note. */
+  sidePanel: boolean
+  /** The local vault Quick Note writes to. Null follows the window it was
+   *  opened from, as before. */
+  vaultRoot: string | null
+}
 
 export interface LocalVaultEntry extends VaultInfo {
   lastOpenedAt: number

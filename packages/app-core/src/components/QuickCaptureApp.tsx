@@ -69,7 +69,14 @@ import {
 import { completionKeymapExtension, completionNavKeymap } from '../lib/cm-completion-nav'
 import { slashCommandRender, templateSlashCommandSource } from '../lib/cm-slash-commands'
 import { calloutTypeSource } from '../lib/cm-callouts'
-import type { NoteMeta, VaultSettings } from '@shared/ipc'
+import type {
+  LocalVaultEntry,
+  NoteMeta,
+  QuickCaptureOptions,
+  VaultInfo,
+  VaultSettings
+} from '@shared/ipc'
+import type { VaultTask } from '@shared/tasks'
 import type { VimWrappedLineMotionMode } from '@shared/app-config'
 import {
   DEFAULT_THEME_ID,
@@ -92,7 +99,8 @@ import {
 import { isPrimaryNotesAtRoot, noteFolderSubpath } from '../lib/vault-layout'
 import { isPaletteNextKey, isPalettePreviousKey } from '../lib/palette-nav'
 import { isImeComposing } from '../lib/ime'
-import { PinIcon } from './icons'
+import { CalendarIcon, MoreIcon, PinIcon } from './icons'
+import { QuickSidePanel } from './QuickSidePanel'
 import { headingFolding } from '../lib/cm-heading-fold'
 import { editorTabSize, normalizeEditorTabSize } from '../lib/editor-tab-size'
 import { storedCursorDrawSelection } from '../lib/cm-cursor-blink'
@@ -302,6 +310,9 @@ export function QuickCaptureApp(): JSX.Element {
   const [vaultSettings, setVaultSettings] = useState<VaultSettings | null>(null)
   const [overlay, setOverlay] = useState<'none' | 'search' | 'command'>('none')
   const editorRef = useRef<EditorView | null>(null)
+  // Bumped when Quick capture opens another vault, so the note list, the
+  // settings and the side view re-read from it.
+  const [vaultNonce, setVaultNonce] = useState(0)
 
   // Set a different title for the quick capture window.
   useEffect(() => {
@@ -343,7 +354,7 @@ export function QuickCaptureApp(): JSX.Element {
       alive = false
       off()
     }
-  }, [])
+  }, [vaultNonce])
 
   // When the OS window regains focus, drop the cursor back into the
   // editor. The renderer process stays alive between hide/show, so any
@@ -699,15 +710,49 @@ export function QuickCaptureApp(): JSX.Element {
   // Pin state — when on, the window stays on top of all windows and no longer
   // auto-hides on blur, so it behaves like a floating sticky note.
   const [pinned, setPinned] = useState(false)
+  // Always pin, the side view and Quick Note's own vault (Kiran, 2026-12-10).
+  // Desktop only: a bridge without them hides these controls.
+  const optionsSupported =
+    typeof window.zen.getQuickCaptureOptions === 'function' &&
+    typeof window.zen.setQuickCaptureOptions === 'function'
+  const [options, setOptions] = useState<QuickCaptureOptions | null>(null)
+  const [vaults, setVaults] = useState<LocalVaultEntry[]>([])
+  const [openVault, setOpenVault] = useState<VaultInfo | null>(null)
+  const [menuOpen, setMenuOpen] = useState(false)
+  // Re-read on every show: the main process may have pinned the window
+  // (Always pin) or another window may have changed the vault list.
   useEffect(() => {
     let active = true
-    void window.zen.getQuickCapturePinned().then((value) => {
-      if (active) setPinned(value)
-    })
+    const read = (): void => {
+      void window.zen.getQuickCapturePinned().then((value) => {
+        if (active) setPinned(value)
+      })
+      if (!optionsSupported) return
+      void window.zen.getQuickCaptureOptions!()
+        .then((value) => {
+          if (active) setOptions(value)
+        })
+        .catch(() => undefined)
+      void window.zen
+        .listLocalVaults()
+        .then((list) => {
+          if (active) setVaults(list)
+        })
+        .catch(() => undefined)
+      void window.zen
+        .getCurrentVault()
+        .then((vault) => {
+          if (active) setOpenVault(vault)
+        })
+        .catch(() => undefined)
+    }
+    read()
+    window.addEventListener('focus', read)
     return () => {
       active = false
+      window.removeEventListener('focus', read)
     }
-  }, [])
+  }, [optionsSupported])
   const togglePinned = useCallback(() => {
     setPinned((prev) => {
       const next = !prev
@@ -715,9 +760,81 @@ export function QuickCaptureApp(): JSX.Element {
       return next
     })
   }, [])
+  const setOption = useCallback(
+    async (patch: Partial<QuickCaptureOptions>): Promise<boolean> => {
+      if (!window.zen.setQuickCaptureOptions) return false
+      try {
+        const next = await window.zen.setQuickCaptureOptions(patch)
+        setOptions(next)
+        if (patch.alwaysPinned) setPinned(true)
+        return true
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err))
+        return false
+      }
+    },
+    []
+  )
+
+  /** Open another vault in this window. An open note is saved where it is
+   *  first and the window starts a new note; a new note not yet saved comes
+   *  along and is saved into the vault picked. `null` follows the main
+   *  window's vault again. */
+  const switchVault = useCallback(
+    async (root: string | null) => {
+      const view = editorRef.current
+      const wasExisting = mode.kind === 'existing'
+      if (wasExisting && view && view.state.doc.toString().trim()) {
+        const ok = await save({ silent: true })
+        if (!ok) return
+      }
+      if (!(await setOption({ vaultRoot: root }))) return
+      if (wasExisting) resetToNew()
+      try {
+        setOpenVault(await window.zen.getCurrentVault())
+      } catch {
+        // The picker still shows the vault chosen.
+      }
+      setVaultNonce((n) => n + 1)
+      requestAnimationFrame(() => editorRef.current?.focus())
+    },
+    [mode, save, setOption, resetToNew]
+  )
+
+  /** A task picked in the side view opens its note here, after the current
+   *  note is saved, as ⌘N does, so nothing typed is lost. */
+  const openTaskNote = useCallback(
+    async (task: VaultTask) => {
+      const view = editorRef.current
+      if (view && view.state.doc.toString().trim()) {
+        const ok = await save({ silent: true })
+        if (!ok) return
+      }
+      const note = notes.find((n) => n.path === task.sourcePath)
+      await loadNote(
+        note ?? {
+          path: task.sourcePath,
+          title: task.noteTitle,
+          folder: task.noteFolder
+        } as NoteMeta
+      )
+    },
+    [notes, save, loadNote]
+  )
+
+  const sidePanelOn = Boolean(optionsSupported && options?.sidePanel)
+  const vaultChoices = useMemo(() => {
+    const list = vaults.map((v) => ({ root: v.root, name: v.name }))
+    const chosen = options?.vaultRoot
+    if (chosen && !list.some((v) => v.root === chosen)) {
+      list.push({ root: chosen, name: openVault?.root === chosen ? openVault.name : chosen })
+    }
+    return list
+  }, [vaults, options?.vaultRoot, openVault])
 
   const targetLabel =
-    mode.kind === 'existing' ? `Editing ${mode.note.title}` : 'New note in Quick'
+    (mode.kind === 'existing' ? `Editing ${mode.note.title}` : 'New note in Quick') +
+    (optionsSupported && vaultChoices.length > 1 && openVault ? ` · ${openVault.name}` : '')
 
   // The title the note will be saved under. Live first-line title for
   // fresh captures and Quick notes; the fixed filename for notes opened
@@ -759,6 +876,43 @@ export function QuickCaptureApp(): JSX.Element {
             {areaLabel(mode.note.folder)}
           </span>
         )}
+        {optionsSupported && vaultChoices.length > 0 && (
+          <select
+            aria-label="Vault for Quick Note"
+            title={openVault ? `Saving to ${openVault.name}` : 'Vault for Quick Note'}
+            value={options?.vaultRoot ?? ''}
+            onChange={(e) => void switchVault(e.target.value || null)}
+            style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+            className="max-w-[10rem] shrink-0 truncate rounded-md border border-paper-300/80 bg-paper-100 px-1.5 py-0.5 text-xs text-ink-700 hover:border-paper-400 focus:outline-none"
+          >
+            <option value="">
+              {options?.vaultRoot || !openVault ? 'Main window vault' : `${openVault.name} (main window)`}
+            </option>
+            {vaultChoices.map((vault) => (
+              <option key={vault.root} value={vault.root}>
+                {vault.name}
+              </option>
+            ))}
+          </select>
+        )}
+        {optionsSupported && (
+          <button
+            type="button"
+            onClick={() => void setOption({ sidePanel: !sidePanelOn })}
+            title={sidePanelOn ? 'Hide calendar and tasks' : 'Show calendar and tasks'}
+            aria-label={sidePanelOn ? 'Hide calendar and tasks' : 'Show calendar and tasks'}
+            aria-pressed={sidePanelOn}
+            style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+            className={[
+              'flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors',
+              sidePanelOn
+                ? 'bg-accent/15 text-accent'
+                : 'text-ink-400 hover:bg-paper-200 hover:text-ink-700'
+            ].join(' ')}
+          >
+            <CalendarIcon width={15} height={15} />
+          </button>
+        )}
         <button
           type="button"
           onClick={togglePinned}
@@ -775,8 +929,70 @@ export function QuickCaptureApp(): JSX.Element {
         >
           <PinIcon width={15} height={15} />
         </button>
+        {optionsSupported && (
+          <div
+            className="relative shrink-0"
+            style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setMenuOpen(false)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && menuOpen) {
+                e.preventDefault()
+                e.stopPropagation()
+                setMenuOpen(false)
+                requestAnimationFrame(() => editorRef.current?.focus())
+              }
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setMenuOpen((open) => !open)}
+              title="Quick Note options"
+              aria-label="Quick Note options"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              className="flex h-6 w-6 items-center justify-center rounded-md text-ink-400 transition-colors hover:bg-paper-200 hover:text-ink-700"
+            >
+              <MoreIcon width={15} height={15} />
+            </button>
+            {menuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 top-7 z-20 w-56 rounded-lg border border-paper-300 bg-paper-100 p-1 text-xs text-ink-800 shadow-lg"
+              >
+                <label className="flex cursor-pointer items-start gap-2 rounded-md px-2 py-1.5 hover:bg-paper-200">
+                  <input
+                    type="checkbox"
+                    role="menuitemcheckbox"
+                    checked={Boolean(options?.alwaysPinned)}
+                    onChange={(e) => void setOption({ alwaysPinned: e.target.checked })}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    Always pin
+                    <span className="block text-2xs text-ink-500">
+                      Opens pinned on top, on every desktop
+                    </span>
+                  </span>
+                </label>
+                <label className="flex cursor-pointer items-start gap-2 rounded-md px-2 py-1.5 hover:bg-paper-200">
+                  <input
+                    type="checkbox"
+                    role="menuitemcheckbox"
+                    checked={sidePanelOn}
+                    onChange={(e) => void setOption({ sidePanel: e.target.checked })}
+                    className="mt-0.5"
+                  />
+                  <span>Show calendar and tasks</span>
+                </label>
+              </div>
+            )}
+          </div>
+        )}
       </header>
 
+      <div className="flex min-h-0 min-w-0 flex-1">
       <div className="relative min-h-0 min-w-0 flex-1">
         <div ref={setEditorContainer} className="absolute inset-0 overflow-hidden" />
 
@@ -811,6 +1027,14 @@ export function QuickCaptureApp(): JSX.Element {
             }}
           />
         )}
+      </div>
+      {sidePanelOn && (
+        <QuickSidePanel
+          className="w-64 shrink-0 border-l border-paper-300/70 bg-paper-50/60"
+          reloadKey={vaultNonce}
+          onOpenTask={(task) => void openTaskNote(task)}
+        />
+      )}
       </div>
 
       <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-paper-300/70 px-4 py-1.5 text-xs text-ink-500">

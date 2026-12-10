@@ -31,6 +31,7 @@ import type {
   ImportedAsset,
   LinkMetadata,
   LocalVaultEntry,
+  QuickCaptureOptions,
   MoveExternalFileResult,
   ListNotesPageRequest,
   ListNotesPageResponse,
@@ -689,6 +690,12 @@ export interface ZenBridge {
   /** Whether the quick-capture window stays pinned on top (won't hide on blur). */
   getQuickCapturePinned(): Promise<boolean>
   setQuickCapturePinned(pinned: boolean): Promise<boolean>
+  /** Always pin, the side view and Quick Note's own vault. Desktop only; other
+   *  bridges leave them out and Quick Note hides those controls. */
+  getQuickCaptureOptions?(): Promise<QuickCaptureOptions>
+  /** Saves the given choices and resolves to all of them. A changed `vaultRoot`
+   *  also opens that vault in the Quick Note window. */
+  setQuickCaptureOptions?(patch: Partial<QuickCaptureOptions>): Promise<QuickCaptureOptions>
   /** Desktop only (#947): whether closing the last window hides it to the
    *  tray instead. Optional so the web and phone bridges need no stub. */
   getKeepRunningInTray?(): Promise<boolean>

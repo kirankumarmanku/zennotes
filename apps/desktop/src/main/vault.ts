@@ -330,6 +330,13 @@ export interface PersistedConfig {
   /** When true, the quick-capture window stays pinned on top of all windows
    *  and does not auto-hide when it loses focus. */
   quickCapturePinned: boolean
+  /** Quick capture opens pinned every time, whatever the pin was left at. */
+  quickCaptureAlwaysPinned: boolean
+  /** Quick capture shows the calendar and tasks side view. */
+  quickCaptureSidePanel: boolean
+  /** The local vault quick capture writes to; null follows the window it was
+   *  opened from. */
+  quickCaptureVaultRoot: string | null
   /** Install newer `zn` releases into the managed CLI as they appear. Off
    *  still checks and reports one in Settings, installing only on request.
    *  Kept here, not in the portable config.toml, because it governs this
@@ -356,6 +363,9 @@ const DEFAULT_CONFIG: PersistedConfig = {
   zoomFactor: 1,
   quickCaptureHotkey: DEFAULT_QUICK_CAPTURE_HOTKEY,
   quickCapturePinned: false,
+  quickCaptureAlwaysPinned: false,
+  quickCaptureSidePanel: false,
+  quickCaptureVaultRoot: null,
   cliAutoUpdate: true,
   keepRunningInTray: false
 }
@@ -490,6 +500,12 @@ function normalizePersistedConfig(value: unknown): PersistedConfig {
       : DEFAULT_QUICK_CAPTURE_HOTKEY
   const quickCaptureHotkeyChosen = candidate.quickCaptureHotkeyChosen === true
   const quickCapturePinned = candidate.quickCapturePinned === true
+  const quickCaptureAlwaysPinned = candidate.quickCaptureAlwaysPinned === true
+  const quickCaptureSidePanel = candidate.quickCaptureSidePanel === true
+  const quickCaptureVaultRoot =
+    typeof candidate.quickCaptureVaultRoot === 'string' && candidate.quickCaptureVaultRoot.trim()
+      ? candidate.quickCaptureVaultRoot
+      : null
   const cliAutoUpdate = candidate.cliAutoUpdate !== false
   const keepRunningInTray = candidate.keepRunningInTray === true
   return {
@@ -510,6 +526,9 @@ function normalizePersistedConfig(value: unknown): PersistedConfig {
     quickCaptureHotkey,
     ...(quickCaptureHotkeyChosen ? { quickCaptureHotkeyChosen } : {}),
     quickCapturePinned,
+    quickCaptureAlwaysPinned,
+    quickCaptureSidePanel,
+    quickCaptureVaultRoot,
     cliAutoUpdate,
     keepRunningInTray
   }

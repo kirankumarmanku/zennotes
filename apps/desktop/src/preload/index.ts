@@ -102,6 +102,7 @@ import type {
   ImportedAsset,
   LinkMetadata,
   LocalVaultEntry,
+  QuickCaptureOptions,
   MoveExternalFileResult,
   ListNotesPageRequest,
   ListNotesPageResponse,
@@ -904,6 +905,10 @@ const api: ZenBridge = {
     ipcRenderer.invoke(IPC.APP_GET_QUICK_CAPTURE_PINNED),
   setQuickCapturePinned: (pinned: boolean): Promise<boolean> =>
     ipcRenderer.invoke(IPC.APP_SET_QUICK_CAPTURE_PINNED, pinned),
+  getQuickCaptureOptions: (): Promise<QuickCaptureOptions> =>
+    ipcRenderer.invoke(IPC.APP_GET_QUICK_CAPTURE_OPTIONS),
+  setQuickCaptureOptions: (patch: Partial<QuickCaptureOptions>): Promise<QuickCaptureOptions> =>
+    ipcRenderer.invoke(IPC.APP_SET_QUICK_CAPTURE_OPTIONS, patch),
   getKeepRunningInTray: (): Promise<boolean> =>
     ipcRenderer.invoke(IPC.APP_GET_KEEP_RUNNING_IN_TRAY),
   setKeepRunningInTray: (enabled: boolean): Promise<boolean> =>

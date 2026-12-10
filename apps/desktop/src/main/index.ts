@@ -380,6 +380,13 @@ import {
 import { shouldQuitWithOnlyQuickCaptureLeft } from "./last-window";
 import { quickCaptureBoundsOnDisplay } from "./quick-capture-placement";
 import {
+  applyQuickCaptureOptionsPatch,
+  parseQuickCaptureOptionsPatch,
+  pinnedOnShow,
+  quickCaptureOptionsFromConfig,
+  quickCaptureVaultOnShow,
+} from "./quick-capture-options";
+import {
   hotkeyTakenMessage,
   resolveQuickCaptureHotkey,
 } from "./quick-capture-hotkey";
@@ -6639,6 +6646,39 @@ function registerIpc(): void {
     return quickCapturePinned;
   });
 
+  handle(IPC.APP_GET_QUICK_CAPTURE_OPTIONS, async () => {
+    return quickCaptureOptionsFromConfig(await loadConfig());
+  });
+
+  handle(IPC.APP_SET_QUICK_CAPTURE_OPTIONS, async (event, raw: unknown) => {
+    const before = await loadConfig();
+    const patch = parseQuickCaptureOptionsPatch(raw, knownSwitcherVaultRoots(before));
+    const sender = BrowserWindow.fromWebContents(event.sender);
+    // A vault picked in Quick capture opens in that window only; the main
+    // window and the vault the app starts on stay as they were.
+    if (patch.vaultRoot !== undefined && sender && sender === quickCaptureWindow) {
+      if (patch.vaultRoot) {
+        await setQuickCaptureWindowVault(sender, patch.vaultRoot);
+      } else if (mainWindow && !mainWindow.isDestroyed()) {
+        inheritWindowWorkspaceSession(mainWindow, sender);
+      }
+    }
+    if (
+      patch.sidePanel !== undefined &&
+      patch.sidePanel !== before.quickCaptureSidePanel &&
+      sender &&
+      sender === quickCaptureWindow
+    ) {
+      widenQuickCaptureForSidePanel(sender, patch.sidePanel);
+    }
+    const next = await updateConfig((cfg) => applyQuickCaptureOptionsPatch(cfg, patch));
+    if (patch.alwaysPinned === true) {
+      quickCapturePinned = true;
+      applyQuickCapturePinned();
+    }
+    return quickCaptureOptionsFromConfig(next);
+  });
+
   handle(IPC.TIKZ_RENDER, async (_e, source: string) => {
     const result = await renderTikz(source);
     if (result.ok) return { ok: true, svg: result.svg };
@@ -6977,6 +7017,20 @@ let quickCaptureHotkeyProblem: string | null = null;
  *  auto-hide on blur. Mirrors PersistedConfig.quickCapturePinned. */
 let quickCapturePinned = false;
 
+/** How much wider Quick capture grows to fit its calendar and tasks side
+ *  view, and shrinks back by when the view is turned off. */
+const QUICK_CAPTURE_SIDE_PANEL_WIDTH = 260;
+
+function widenQuickCaptureForSidePanel(win: BrowserWindow, on: boolean): void {
+  if (win.isDestroyed()) return;
+  const bounds = win.getBounds();
+  const [minWidth] = win.getMinimumSize();
+  const width = on
+    ? bounds.width + QUICK_CAPTURE_SIDE_PANEL_WIDTH
+    : Math.max(minWidth || 460, bounds.width - QUICK_CAPTURE_SIDE_PANEL_WIDTH);
+  win.setBounds({ ...bounds, width });
+}
+
 async function ensureQuickCaptureWindow(): Promise<BrowserWindow> {
   if (quickCaptureWindow && !quickCaptureWindow.isDestroyed())
     return quickCaptureWindow;
@@ -7017,10 +7071,13 @@ async function ensureQuickCaptureWindow(): Promise<BrowserWindow> {
     },
   });
 
-  // Restore the persisted pin state for this freshly created window.
+  // Restore the persisted pin state for this freshly created window. With
+  // Always pin on it opens pinned whatever the pin was left at. A side view
+  // left on opens the window wide enough for it.
   void loadConfig().then((cfg) => {
-    quickCapturePinned = cfg.quickCapturePinned;
+    quickCapturePinned = pinnedOnShow(cfg);
     applyQuickCapturePinned();
+    if (cfg.quickCaptureSidePanel) widenQuickCaptureForSidePanel(win, true);
   });
 
   win.on("close", (event) => {
@@ -7047,12 +7104,14 @@ async function ensureQuickCaptureWindow(): Promise<BrowserWindow> {
   installZoomControls(win);
   installFrameEscape(win);
   applyZoomFactor(win, currentZoomFactor);
-  if (sourceWindow && !sourceWindow.isDestroyed()) {
-    inheritWindowWorkspaceSession(sourceWindow, win);
-  } else {
-    await ipcWindowContext.run(win, async () => {
-      await loadCurrentVaultFromConfig();
-    });
+  if (!(await applyChosenQuickCaptureVault(win))) {
+    if (sourceWindow && !sourceWindow.isDestroyed()) {
+      inheritWindowWorkspaceSession(sourceWindow, win);
+    } else {
+      await ipcWindowContext.run(win, async () => {
+        await loadCurrentVaultFromConfig();
+      });
+    }
   }
 
   void loadRenderer(win, "quickCapture=1");
@@ -7067,6 +7126,64 @@ function applyQuickCapturePinned(): void {
   const win = quickCaptureWindow;
   if (!win || win.isDestroyed()) return;
   win.setAlwaysOnTop(true, quickCapturePinned ? "screen-saver" : "floating");
+  // A pinned panel follows you to every desktop and over full-screen apps, as
+  // the older Zotly app's panel did; otherwise it stayed behind on the Space
+  // it was pinned on and looked unpinned (Kiran, 2026-12-10).
+  if (isMac()) {
+    try {
+      win.setVisibleOnAllWorkspaces(quickCapturePinned, {
+        visibleOnFullScreen: true,
+        skipTransformProcessType: true,
+      });
+    } catch {
+      // Older Electron builds without the options: leave it on its Space.
+    }
+  }
+}
+
+/** The local vaults the switcher lists: the ones Quick capture may pick. */
+function knownSwitcherVaultRoots(
+  cfg: Awaited<ReturnType<typeof loadConfig>>,
+): string[] {
+  const roots = cfg.localVaults.map((entry) => entry.root);
+  if (cfg.vaultRoot) roots.push(cfg.vaultRoot);
+  return roots;
+}
+
+/** Opens `root` in the Quick capture window alone. */
+async function setQuickCaptureWindowVault(
+  win: BrowserWindow,
+  root: string,
+): Promise<void> {
+  const resolved = path.resolve(root);
+  if (
+    windowVaults.modeForWindow(win.id) === "local" &&
+    windowVaults.vaultForWindow(win.id)?.root === resolved
+  ) {
+    return;
+  }
+  await ensureVaultLayout(resolved);
+  windowVaults.setLocalVault(win.id, await describeVault(resolved));
+}
+
+/** Puts Quick capture's own vault in the window, when it has one that still
+ *  exists. False means it follows the window it was opened from. */
+async function applyChosenQuickCaptureVault(
+  win: BrowserWindow,
+): Promise<boolean> {
+  try {
+    const cfg = await loadConfig();
+    const root = quickCaptureVaultOnShow(
+      cfg.quickCaptureVaultRoot,
+      knownSwitcherVaultRoots(cfg),
+    );
+    if (!root) return false;
+    await fsp.access(root);
+    await setQuickCaptureWindowVault(win, root);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The macOS panel does not activate the app, so hiding just the panel returns
@@ -7080,11 +7197,21 @@ async function showQuickCaptureWindow(): Promise<void> {
   const win = await ensureQuickCaptureWindow();
   const sourceWindow = BrowserWindow.getFocusedWindow() ?? mainWindow;
   if (
+    !(await applyChosenQuickCaptureVault(win)) &&
     sourceWindow &&
     sourceWindow.id !== win.id &&
     !sourceWindow.isDestroyed()
   ) {
     inheritWindowWorkspaceSession(sourceWindow, win);
+  }
+  // Always pin: every opening is pinned, even after it was unpinned last time.
+  if (!win.isVisible()) {
+    const cfg = await loadConfig();
+    if (cfg.quickCaptureAlwaysPinned && !quickCapturePinned) {
+      quickCapturePinned = true;
+      applyQuickCapturePinned();
+      await updateConfig((c) => ({ ...c, quickCapturePinned: true }));
+    }
   }
   // A hidden panel opens on the display under the pointer (#976). One already
   // on screen stays put: the user can see it, and a pinned panel sits where

@@ -1,4 +1,5 @@
 import { CalendarPanel } from './components/CalendarPanel'
+export { QuickSidePanel } from './components/QuickSidePanel'
 import { useStore } from './store'
 import { isoDateStr, isoWeekStr, parseIsoDate } from './lib/calendar-data'
 import { buildDateNoteIndexes, normalizeVaultSettings } from './lib/vault-layout'
