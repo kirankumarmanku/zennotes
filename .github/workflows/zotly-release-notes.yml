@@ -1,0 +1,57 @@
+name: Zotly release notes
+
+# Rewrites the notes on a published Zotly Mac release from
+# release-notes/zotly-mac/<tag>.md, without a new build. Runs when such a file
+# is pushed to main, or by hand for one tag from Actions > Zotly release notes.
+# New releases get their notes in zotly-mac.yml.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "release-notes/zotly-mac/**"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, like zotly-mac-v2.98.2008-2008"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  notes:
+    name: Rewrite release notes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Rewrite the notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_INPUT: ${{ inputs.tag }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ -n "${TAG_INPUT}" ]; then
+            tags="${TAG_INPUT}"
+          else
+            tags="$(git diff --name-only --diff-filter=AM "${BEFORE}" "${GITHUB_SHA}" -- release-notes/zotly-mac \
+              | sed -n 's#^release-notes/zotly-mac/\(zotly-mac-v[^/]*\)\.md$#\1#p')"
+          fi
+          for tag in ${tags}; do
+            if ! gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+              echo "No release ${tag} yet, so its build will use the file."
+              continue
+            fi
+            node tooling/scripts/zotly-release-notes.mjs --tag "${tag}" > "${RUNNER_TEMP}/notes.md"
+            gh release edit "${tag}" --repo "${GITHUB_REPOSITORY}" --notes-file "${RUNNER_TEMP}/notes.md"
+            echo "Rewrote the notes on ${tag}:"
+            cat "${RUNNER_TEMP}/notes.md"
+          done

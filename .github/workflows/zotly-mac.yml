@@ -39,6 +39,11 @@ on:
     # Kiran asked for a Mac build on every push to main (2026-12-03).
     branches:
       - main
+    # A push that only changes release notes rewrites a published release's
+    # notes (zotly-release-notes.yml) and builds nothing.
+    paths-ignore:
+      - "release-notes/**"
+      - ".github/workflows/zotly-release-notes.yml"
     tags:
       - "zotly-mac-v*"
 
@@ -203,12 +208,18 @@ jobs:
               *-x64.dmg) cp "${dmg}" zotly-mac/ZenNotes-mac-x64.dmg ;;
             esac
           done
+          # What changed since the last release, or release-notes/zotly-mac/<tag>.md.
+          if ! node tooling/scripts/zotly-release-notes.mjs --tag "${tag}" > "${RUNNER_TEMP}/release-notes.md"; then
+            echo "::warning::Could not write the release notes from the commits."
+            echo "Signed with Developer ID and notarized. ZenNotes-mac-arm64.dmg is for Apple silicon Macs." > "${RUNNER_TEMP}/release-notes.md"
+          fi
+          cat "${RUNNER_TEMP}/release-notes.md"
           if ! gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             if ! gh release create "${tag}" \
               --repo "${GITHUB_REPOSITORY}" \
               --target "${GITHUB_SHA}" \
               --title "ZenNotes for Mac (Zotly) ${version} (${build})" \
-              --notes "Signed with Developer ID and notarized. ZenNotes-mac-arm64.dmg is for Apple silicon Macs."; then
+              --notes-file "${RUNNER_TEMP}/release-notes.md"; then
               if [ "${HAS_RELEASE_TOKEN}" != "true" ]; then
                 echo "::error::GitHub would not let the workflow token make tag ${tag}, because this commit changes .github/workflows. Add the ZOTLY_RELEASE_TOKEN secret (docs/how-to/zotly-mac-release.md), or push the tag yourself: git tag ${tag} ${GITHUB_SHA} && git push origin ${tag}. The build is kept as the zotly-mac artifact."
               fi

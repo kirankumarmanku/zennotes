@@ -101,3 +101,10 @@ build number as the patch (2.96.1952, say;
 release only when its version is higher than the installed one, so this way
 every build is offered, and an upstream merge that raises major or minor
 still moves the version up.
+
+## Release notes
+
+Each release lists what changed since the last zotly-mac-v* release, one line
+per commit on main (tooling/scripts/zotly-release-notes.mjs). To write a
+release's notes by hand, add `release-notes/zotly-mac/<tag>.md`; see
+release-notes/README.md.
