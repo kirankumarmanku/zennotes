@@ -30,13 +30,18 @@ export function meetingsAhead(meetings: readonly CalendarMeeting[], now: Date): 
   return meetings.filter((meeting) => !meeting.allDay && Date.parse(meeting.start) > at).length
 }
 
+/** Whether a task has a due date of its own: written on its line or in its
+ *  note's frontmatter. A date taken from the daily note a task sits in
+ *  (`dueInferred`) does not count, and neither does a planned day alone. */
+export function hasDueDate(task: { due?: string; dueInferred?: boolean }): boolean {
+  return Boolean(task.due) && !task.dueInferred
+}
+
 /**
  * Which tasks Home lists: what is due today or overdue, and with nothing due
- * today, what is coming up on a later day. A task only shows with a day on it,
- * written on its line or taken from the daily note it sits in (the caller
- * applies `inferDailyTaskDueDates` first). Open tasks with no date in any
- * other note stay in the Tasks view: Kiran found them cluttering Home
- * (2026-12-08), where they used to stand in when nothing was due.
+ * today, what is coming up on a later day. The caller keeps only tasks with a
+ * due date (`hasDueDate`): Kiran found undated tasks, and then daily notes'
+ * tasks, cluttering Home (2026-12-08, 2026-12-10).
  */
 export function homeTaskList<T>(
   groups: { today: readonly T[]; upcoming: readonly T[] },

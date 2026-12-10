@@ -4,6 +4,7 @@ import {
   comingUpDayLabel,
   dailyNotePreview,
   daySummary,
+  hasDueDate,
   homeTaskList,
   meetingsAhead,
   meetingsOnDay,
@@ -110,5 +111,15 @@ describe('comingUpDayLabel', () => {
   })
   it('passes through something that is not a date', () => {
     expect(comingUpDayLabel('', now)).toBe('')
+  })
+})
+
+describe('hasDueDate: only a due date of its own (Kiran, 2026-12-10)', () => {
+  it('counts a written due date', () => {
+    expect(hasDueDate({ due: '2026-12-10' })).toBe(true)
+  })
+  it("does not count the daily note's date or no date at all", () => {
+    expect(hasDueDate({ due: '2026-12-10', dueInferred: true })).toBe(false)
+    expect(hasDueDate({})).toBe(false)
   })
 })

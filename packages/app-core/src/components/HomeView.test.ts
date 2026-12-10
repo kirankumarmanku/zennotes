@@ -226,7 +226,7 @@ describe('HomeView: Tasks leaves empty tasks out (#1026)', () => {
     expect(section().textContent).not.toContain('Coming up')
   })
 
-  it("lists an undated task in today's daily note, and leaves one in another note out", () => {
+  it("leaves out a task that only sits in today's daily note, and lists one with its own due date there", () => {
     const now = new Date()
     const todayIso = isoOffset(0)
     const dailyPath = `inbox/Daily Notes/${todayIso}.md`
@@ -239,13 +239,31 @@ describe('HomeView: Tasks leaves empty tasks out (#1026)', () => {
       },
       vaultTasks: [
         { ...task('day', 'Call Sam'), sourcePath: dailyPath, noteTitle: todayIso },
+        { ...task('day-due', 'Pay the plumber', todayIso), sourcePath: dailyPath, noteTitle: todayIso },
+        { ...task('inferred', 'Water the plants', todayIso), dueInferred: true },
         task('other', 'Fix the bike')
       ]
     })
     act(() => root.render(createElement(HomeView, { sidebarOpen: true, onShowSidebar: () => {} })))
     expect(rows()).toHaveLength(1)
-    expect(rows()[0]).toContain('Call Sam')
+    expect(rows()[0]).toContain('Pay the plumber')
+    expect(section().textContent).not.toContain('Call Sam')
+    expect(section().textContent).not.toContain('Water the plants')
     expect(section().textContent).not.toContain('Fix the bike')
+  })
+
+  it('leaves out a task with only a planned day', () => {
+    useStore.setState({
+      hideEmptyTasks: true,
+      vaultTasks: [
+        { ...task('planned', 'Draft the talk'), fields: { scheduled: isoOffset(0) } },
+        task('due', 'Send the invoice', isoOffset(2))
+      ]
+    })
+    act(() => root.render(createElement(HomeView, { sidebarOpen: true, onShowSidebar: () => {} })))
+    expect(section().textContent).toContain('Coming up')
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0]).toContain('Send the invoice')
   })
 
   it('keeps upcoming tasks off Home while something is due today or overdue', () => {

@@ -1,7 +1,7 @@
 import { getKeymapDisplay } from '../lib/keymaps'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { NoteMeta } from '@shared/ipc'
-import { filterTasksForDisplay, inferDailyTaskDueDates, type VaultTask } from '@shared/tasks'
+import { filterTasksForDisplay, type VaultTask } from '@shared/tasks'
 import { taskDay } from '@shared/task-planning'
 import { useStore } from '../store'
 import { computeTasksRender } from '../lib/tasks-filter'
@@ -14,6 +14,7 @@ import {
 import {
   comingUpDayLabel,
   daySummary,
+  hasDueDate,
   homeTaskList,
   meetingsAhead,
   meetingsOnDay,
@@ -24,7 +25,6 @@ import { focusEditorNormalMode } from '../lib/editor-focus'
 import { InlineMarkdown } from '../lib/inline-markdown'
 import { getSystemFolderLabel } from '../lib/system-folder-labels'
 import {
-  buildDailyNoteDateByPath,
   findDailyNoteForDate,
   isPrimaryNotesAtRoot,
   noteTitleForDate,
@@ -321,19 +321,16 @@ export function HomeView({
     [sidebarOpen, onShowSidebar, setView]
   )
 
-  // Today is what is due today or overdue, as in the Tasks list: a task in a
-  // daily note takes the note's date there, and an undated one waits under No
-  // due date instead (#990), so Home applies the same daily-note dates. Empty
-  // tasks stay out on the Tasks views' switch (#1026), from the rows, the
-  // overdue badge and the "+N more" alike.
-  // With nothing due today or overdue, Home shows what is coming up on a
-  // later day. A task with no day on it, from any note but a daily note, stays
-  // off Home (it lives in the Tasks view), so Home lists only dated work.
+  // Home lists only tasks with a due date written for them (on the line or
+  // in the note's frontmatter), as Kiran asked (2026-12-10): no undated task,
+  // and no task that only sits in a daily note. What is due today or overdue
+  // comes first, as in the Tasks list; with nothing due, what is coming up on
+  // a later day. Empty tasks stay out on the Tasks views' switch (#1026), from
+  // the rows, the overdue badge and the "+N more" alike.
   const { today, upcoming, overdueCount } = useMemo(() => {
-    const dueByPath = buildDailyNoteDateByPath(notes, vaultSettings)
-    const shown = filterTasksForDisplay(vaultTasks, showArchivedTasks)
+    const shown = filterTasksForDisplay(vaultTasks, showArchivedTasks).filter(hasDueDate)
     const render = computeTasksRender(
-      inferDailyTaskDueDates(hideEmptyTasks ? withoutEmptyTasks(shown).shown : shown, dueByPath),
+      hideEmptyTasks ? withoutEmptyTasks(shown).shown : shown,
       '',
       new Date(now),
       NO_COLLAPSE
@@ -343,7 +340,7 @@ export function HomeView({
       upcoming: render.groups.upcoming,
       overdueCount: render.groups.overdueCount
     }
-  }, [vaultTasks, showArchivedTasks, hideEmptyTasks, now, notes, vaultSettings])
+  }, [vaultTasks, showArchivedTasks, hideEmptyTasks, now])
 
   const { tasks: homeTasks, comingUp } = homeTaskList({ today, upcoming }, (task) =>
     taskDay(task, noteTitleForDate(todayDate))
