@@ -901,6 +901,8 @@ const api: ZenBridge = {
     ipcRenderer.invoke(IPC.APP_SET_QUICK_CAPTURE_HOTKEY, hotkey),
   getQuickCaptureHotkeyProblem: (): Promise<string | null> =>
     ipcRenderer.invoke(IPC.APP_GET_QUICK_CAPTURE_HOTKEY_PROBLEM),
+  suspendQuickCaptureHotkey: (suspended: boolean): Promise<void> =>
+    ipcRenderer.invoke(IPC.APP_SUSPEND_QUICK_CAPTURE_HOTKEY, suspended),
   getQuickCapturePinned: (): Promise<boolean> =>
     ipcRenderer.invoke(IPC.APP_GET_QUICK_CAPTURE_PINNED),
   setQuickCapturePinned: (pinned: boolean): Promise<boolean> =>

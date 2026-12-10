@@ -1855,6 +1855,11 @@ function physicalKeyFromCode(code: string): string | null {
   if (/^Digit\d$/.test(code)) return code.slice(5);
   if (/^Numpad\d$/.test(code)) return code.slice(6);
   switch (code) {
+    // Option+Space on a Mac types a non-breaking space (U+00A0), which is
+    // neither printable ASCII nor " ", and trim() then erased it, so the
+    // chord recorded as nothing and Option+Space could not be picked.
+    case "Space":
+      return "Space";
     case "Minus":
       return "-";
     case "Equal":
@@ -1931,7 +1936,7 @@ function resolveKeyFromEvent(event: KeyboardEvent): string | null {
 function normalizeKeyName(key: string): string | null {
   if (!key) return null;
   if (isModifierKey(key)) return null;
-  if (key === " ") return "Space";
+  if (key === " " || key === "\u00a0") return "Space";
   if (/^esc(?:ape)?$/i.test(key)) return "Escape";
   if (/^(return|enter)$/i.test(key)) return "Enter";
   if (/^tab$/i.test(key)) return "Tab";

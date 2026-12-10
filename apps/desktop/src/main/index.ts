@@ -6585,6 +6585,14 @@ function registerIpc(): void {
         quickCaptureHotkey: trimmed,
         quickCaptureHotkeyChosen: true,
       }));
+    } else {
+      // Registering let go of the old shortcut first: put it back, so a
+      // refused pick doesn't leave Quick capture with no shortcut at all.
+      // Keep the refusal as the problem Settings shows.
+      const saved = (await loadConfig()).quickCaptureHotkey;
+      if (saved && saved !== trimmed && registerQuickCaptureHotkey(saved).ok) {
+        quickCaptureHotkeyProblem = null;
+      }
     }
     return { ok: result.ok, hotkey: trimmed, error: result.error };
   });
@@ -6592,6 +6600,19 @@ function registerIpc(): void {
   // Why the saved shortcut isn't bound right now (another app holds it),
   // or null when it works or is disabled. Settings shows it under the row.
   handle(IPC.APP_GET_QUICK_CAPTURE_HOTKEY_PROBLEM, () => quickCaptureHotkeyProblem);
+
+  // While Settings records a new shortcut, the bound one is let go: macOS
+  // hands a registered chord to its owner before any window sees it, so the
+  // recorder could never capture the shortcut Zotly itself holds (Option+
+  // Space on the Mac). Resuming binds the saved shortcut again.
+  handle(IPC.APP_SUSPEND_QUICK_CAPTURE_HOTKEY, async (_e, suspended: unknown) => {
+    if (suspended === true) {
+      unregisterQuickCaptureHotkey();
+      return;
+    }
+    const saved = (await loadConfig()).quickCaptureHotkey;
+    if (registeredQuickCaptureHotkey !== saved) registerQuickCaptureHotkey(saved);
+  });
 
   handle(IPC.APP_GET_KEEP_RUNNING_IN_TRAY, () => keepRunningInTray);
 

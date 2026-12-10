@@ -8005,6 +8005,9 @@ function QuickCaptureHotkeyRow({
   // while the user is binding their hotkey.
   useEffect(() => {
     if (!recording) return;
+    // Let go of the bound shortcut while recording, or pressing it (Option+
+    // Space included) opens Quick capture instead of reaching this recorder.
+    void window.zen.suspendQuickCaptureHotkey?.(true).catch(() => {});
     const onKey = (event: KeyboardEvent): void => {
       event.preventDefault();
       event.stopPropagation();
@@ -8022,7 +8025,11 @@ function QuickCaptureHotkeyRow({
       setDraft(toElectronAccelerator(captured));
     };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      // Bind the saved shortcut again (a successful Save already did).
+      void window.zen.suspendQuickCaptureHotkey?.(false).catch(() => {});
+    };
   }, [recording]);
 
   const apply = async (next: string): Promise<void> => {
@@ -8119,7 +8126,7 @@ function QuickCaptureHotkeyRow({
                 onClick={() => void apply(defaultQuickCaptureHotkey())}
                 className="rounded-xl border border-paper-300/70 bg-paper-100/80 px-3 py-1.5 text-sm text-ink-900 hover:border-paper-300 disabled:opacity-50"
               >
-                Reset
+                Reset to {formatAcceleratorForDisplay(defaultQuickCaptureHotkey())}
               </button>
             </>
           )}

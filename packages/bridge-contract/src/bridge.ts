@@ -687,6 +687,9 @@ export interface ZenBridge {
   /** Why the saved shortcut isn't bound right now (another app holds it), or
    *  null. Desktop only; other bridges leave it out. */
   getQuickCaptureHotkeyProblem?(): Promise<string | null>
+  /** Let go of the bound shortcut while Settings records a new one (true),
+   *  and bind the saved one again (false). Desktop only. */
+  suspendQuickCaptureHotkey?(suspended: boolean): Promise<void>
   /** Whether the quick-capture window stays pinned on top (won't hide on blur). */
   getQuickCapturePinned(): Promise<boolean>
   setQuickCapturePinned(pinned: boolean): Promise<boolean>

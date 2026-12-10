@@ -105,6 +105,27 @@ describe('shortcutBindingFromEvent', () => {
     })
   })
 
+  it('records Option+Space on a Mac, whose key is a non-breaking space', () => {
+    // Option+Space on a US Mac types U+00A0; it used to record as nothing.
+    const event = fakeEvent({ key: '\u00a0', code: 'Space', altKey: true })
+    withPlatform('darwin', () => {
+      expect(shortcutBindingFromEvent(event)).toBe('Alt+Space')
+    })
+  })
+
+  it('still records Cmd+Shift+Space and plain Ctrl+Space', () => {
+    withPlatform('darwin', () => {
+      expect(
+        shortcutBindingFromEvent(fakeEvent({ key: ' ', code: 'Space', metaKey: true, shiftKey: true }))
+      ).toBe('Shift+Mod+Space')
+    })
+    withPlatform('linux', () => {
+      expect(shortcutBindingFromEvent(fakeEvent({ key: ' ', code: 'Space', ctrlKey: true }))).toBe(
+        'Mod+Space'
+      )
+    })
+  })
+
   it('records plain Cmd+1 as Mod+1', () => {
     const event = fakeEvent({ key: '1', code: 'Digit1', metaKey: true })
     withPlatform('darwin', () => {
