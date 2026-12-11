@@ -6673,11 +6673,25 @@ function registerIpc(): void {
 
   handle(IPC.APP_SET_QUICK_CAPTURE_OPTIONS, async (event, raw: unknown) => {
     const before = await loadConfig();
-    const patch = parseQuickCaptureOptionsPatch(raw, knownSwitcherVaultRoots(before));
+    const known = [
+      ...knownSwitcherVaultRoots(before),
+      ...windowVaults.localRoots(),
+    ];
+    const patch = parseQuickCaptureOptionsPatch(raw, known);
+    const asked = (raw as { vaultRoot?: unknown } | null)?.vaultRoot;
+    if (typeof asked === "string" && asked.trim() && patch.vaultRoot === undefined) {
+      // Say so, rather than leave the picker showing the old vault with no word.
+      throw new Error("That vault isn't in the vault list any more. Open it from the main window first.");
+    }
     const sender = BrowserWindow.fromWebContents(event.sender);
+    const fromQuickCapture =
+      !!sender &&
+      !!quickCaptureWindow &&
+      !quickCaptureWindow.isDestroyed() &&
+      sender.id === quickCaptureWindow.id;
     // A vault picked in Quick capture opens in that window only; the main
     // window and the vault the app starts on stay as they were.
-    if (patch.vaultRoot !== undefined && sender && sender === quickCaptureWindow) {
+    if (patch.vaultRoot !== undefined && sender && fromQuickCapture) {
       if (patch.vaultRoot) {
         await setQuickCaptureWindowVault(sender, patch.vaultRoot);
       } else if (mainWindow && !mainWindow.isDestroyed()) {
@@ -6688,7 +6702,7 @@ function registerIpc(): void {
       patch.sidePanel !== undefined &&
       patch.sidePanel !== before.quickCaptureSidePanel &&
       sender &&
-      sender === quickCaptureWindow
+      fromQuickCapture
     ) {
       widenQuickCaptureForSidePanel(sender, patch.sidePanel);
     }

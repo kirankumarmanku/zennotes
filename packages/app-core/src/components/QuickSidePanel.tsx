@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { CalendarMeeting } from '@zennotes/bridge-contract/calendar'
+import type { NoteMeta } from '@shared/ipc'
 import type { VaultTask } from '@shared/tasks'
-import { CALENDAR_FEEDS_CHANGED_EVENT, calendarFeedsSupported, meetingTimeLabel } from '../lib/calendar-meetings'
+import {
+  CALENDAR_FEEDS_CHANGED_EVENT,
+  calendarFeedsSupported,
+  findMeetingNote,
+  meetingTimeLabel
+} from '../lib/calendar-meetings'
+import { normalizeVaultSettings } from '../lib/vault-layout'
 import { comingUpDayLabel } from '../lib/home-today'
 import { InlineMarkdown } from '../lib/inline-markdown'
 import {
@@ -27,22 +34,32 @@ const MAX_TASKS_PER_GROUP = 12
  * and when `reloadKey` changes (another vault opened).
  *
  * `onOpenTask` opens a task's note; `onToggleTask`, where a host has one,
- * checks a task off from its row.
+ * checks a task off from its row. `onOpenMeeting`, where a host has it,
+ * gives each meeting a Create note button (Open note once it has one) that
+ * makes the meeting's note and opens it (Kiran, 2026-12-11).
  */
 export function QuickSidePanel({
   onOpenTask,
   onToggleTask,
+  onOpenMeeting,
   reloadKey,
   className
 }: {
   onOpenTask: (task: VaultTask) => void
   onToggleTask?: (task: VaultTask) => Promise<unknown> | void
+  onOpenMeeting?: (meeting: CalendarMeeting) => Promise<unknown> | void
   reloadKey?: unknown
   className?: string
 }): JSX.Element {
   const [tasks, setTasks] = useState<VaultTask[]>([])
   const [meetings, setMeetings] = useState<CalendarMeeting[]>([])
   const [calendarError, setCalendarError] = useState<string | null>(null)
+  const [notes, setNotes] = useState<NoteMeta[]>([])
+  const [vaultSettings, setVaultSettings] = useState<ReturnType<typeof normalizeVaultSettings>>(() =>
+    normalizeVaultSettings(null)
+  )
+  const [openingMeeting, setOpeningMeeting] = useState<string | null>(null)
+  const wantsMeetingNotes = Boolean(onOpenMeeting)
   const [now, setNow] = useState(() => new Date())
   const [nonce, setNonce] = useState(0)
   const bump = useCallback(() => setNonce((n) => n + 1), [])
@@ -78,6 +95,21 @@ export function QuickSidePanel({
         if (live) setTasks([])
       })
     const read = window.zen?.calendarMeetings
+    if (read && wantsMeetingNotes) {
+      // Which meetings already have a note: their button reads Open note.
+      void Promise.resolve()
+        .then(() => window.zen.listNotes())
+        .then((all) => {
+          if (live) setNotes(all.filter((n) => n.folder !== 'trash'))
+        })
+        .catch(() => undefined)
+      void Promise.resolve()
+        .then(() => window.zen.getVaultSettings())
+        .then((settings) => {
+          if (live) setVaultSettings(normalizeVaultSettings(settings))
+        })
+        .catch(() => undefined)
+    }
     if (read) {
       const from = new Date(at.getFullYear(), at.getMonth(), at.getDate()).toISOString()
       const to = new Date(at.getFullYear(), at.getMonth(), at.getDate() + QUICK_PANEL_AGENDA_DAYS).toISOString()
@@ -96,7 +128,7 @@ export function QuickSidePanel({
     return () => {
       live = false
     }
-  }, [nonce, reloadKey])
+  }, [nonce, reloadKey, wantsMeetingNotes])
 
   const taskGroups = useMemo(() => quickPanelTasks(tasks, now), [tasks, now])
   const agenda = useMemo(() => quickPanelAgenda(meetings, now), [meetings, now])
@@ -112,6 +144,21 @@ export function QuickSidePanel({
       bump()
     },
     [onToggleTask, bump]
+  )
+
+  const openMeeting = useCallback(
+    async (meeting: CalendarMeeting) => {
+      if (!onOpenMeeting || openingMeeting) return
+      const id = `${meeting.feedId}:${meeting.key}`
+      setOpeningMeeting(id)
+      try {
+        await onOpenMeeting(meeting)
+      } finally {
+        setOpeningMeeting(null)
+        bump()
+      }
+    },
+    [onOpenMeeting, openingMeeting, bump]
   )
 
   return (
@@ -144,7 +191,7 @@ export function QuickSidePanel({
                     <li
                       key={`${meeting.feedId}:${meeting.key}`}
                       className={[
-                        'flex gap-2 rounded-md px-1 py-0.5',
+                        'flex items-center gap-2 rounded-md px-1 py-0.5',
                         meetingIsPast(meeting, now) ? 'opacity-50' : ''
                       ].join(' ')}
                       title={meeting.location ?? undefined}
@@ -153,6 +200,25 @@ export function QuickSidePanel({
                         {meetingTimeLabel(meeting)}
                       </span>
                       <span className="min-w-0 flex-1 truncate text-ink-800">{meeting.title}</span>
+                      {onOpenMeeting && (() => {
+                        const hasNote = Boolean(findMeetingNote(notes, vaultSettings, meeting))
+                        const opening = openingMeeting === `${meeting.feedId}:${meeting.key}`
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => void openMeeting(meeting)}
+                            disabled={openingMeeting !== null}
+                            data-quick-meeting-note
+                            aria-label={`${hasNote ? 'Open the note for' : 'Create a note for'} ${meeting.title || 'this meeting'}`}
+                            className={[
+                              'shrink-0 rounded px-1 text-2xs transition-colors disabled:opacity-60',
+                              hasNote ? 'text-accent hover:bg-accent/10' : 'text-ink-500 hover:bg-paper-200 hover:text-ink-800'
+                            ].join(' ')}
+                          >
+                            {opening ? 'Opening…' : hasNote ? 'Open note' : 'Create note'}
+                          </button>
+                        )
+                      })()}
                     </li>
                   ))}
                 </ul>

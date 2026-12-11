@@ -77,6 +77,7 @@ import type {
   VaultSettings
 } from '@shared/ipc'
 import type { VaultTask } from '@shared/tasks'
+import type { CalendarMeeting } from '@zennotes/bridge-contract/calendar'
 import type { VimWrappedLineMotionMode } from '@shared/app-config'
 import {
   DEFAULT_THEME_ID,
@@ -101,6 +102,7 @@ import { isPaletteNextKey, isPalettePreviousKey } from '../lib/palette-nav'
 import { isImeComposing } from '../lib/ime'
 import { CalendarIcon, MoreIcon, PinIcon } from './icons'
 import { QuickSidePanel } from './QuickSidePanel'
+import { ensureMeetingNote } from '../lib/meeting-note-open'
 import { headingFolding } from '../lib/cm-heading-fold'
 import { editorTabSize, normalizeEditorTabSize } from '../lib/editor-tab-size'
 import { storedCursorDrawSelection } from '../lib/cm-cursor-blink'
@@ -719,6 +721,10 @@ export function QuickCaptureApp(): JSX.Element {
   const [vaults, setVaults] = useState<LocalVaultEntry[]>([])
   const [openVault, setOpenVault] = useState<VaultInfo | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
+  // Quick Note's own list of vaults. Not a <select>: its system menu does not
+  // take a click in the Mac's floating panel, so picking a vault did nothing
+  // (Kiran, 2026-12-11).
+  const [vaultMenuOpen, setVaultMenuOpen] = useState(false)
   // Re-read on every show: the main process may have pinned the window
   // (Always pin) or another window may have changed the vault list.
   useEffect(() => {
@@ -801,6 +807,26 @@ export function QuickCaptureApp(): JSX.Element {
     [mode, save, setOption, resetToNew]
   )
 
+  /** Create note on a meeting in the side view: the meeting's note (made
+   *  when it has none, in Inbox/Meetings like Home's) opens here, after the
+   *  current note is saved (Kiran, 2026-12-11). */
+  const openMeetingNote = useCallback(
+    async (meeting: CalendarMeeting) => {
+      const view = editorRef.current
+      if (view && view.state.doc.toString().trim()) {
+        const ok = await save({ silent: true })
+        if (!ok) return
+      }
+      try {
+        const note = await ensureMeetingNote(meeting)
+        await loadNote(note)
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err))
+      }
+    },
+    [save, loadNote]
+  )
+
   /** A task picked in the side view opens its note here, after the current
    *  note is saved, as ⌘N does, so nothing typed is lost. */
   const openTaskNote = useCallback(
@@ -831,6 +857,10 @@ export function QuickCaptureApp(): JSX.Element {
     }
     return list
   }, [vaults, options?.vaultRoot, openVault])
+
+  const vaultButtonLabel = options?.vaultRoot
+    ? (vaultChoices.find((v) => v.root === options.vaultRoot)?.name ?? openVault?.name ?? 'Vault')
+    : (openVault?.name ?? 'Main window vault')
 
   const targetLabel =
     (mode.kind === 'existing' ? `Editing ${mode.note.title}` : 'New note in Quick') +
@@ -877,23 +907,73 @@ export function QuickCaptureApp(): JSX.Element {
           </span>
         )}
         {optionsSupported && vaultChoices.length > 0 && (
-          <select
-            aria-label="Vault for Quick Note"
-            title={openVault ? `Saving to ${openVault.name}` : 'Vault for Quick Note'}
-            value={options?.vaultRoot ?? ''}
-            onChange={(e) => void switchVault(e.target.value || null)}
+          <div
+            className="relative min-w-0 shrink"
             style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-            className="max-w-[10rem] shrink-0 truncate rounded-md border border-paper-300/80 bg-paper-100 px-1.5 py-0.5 text-xs text-ink-700 hover:border-paper-400 focus:outline-none"
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setVaultMenuOpen(false)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && vaultMenuOpen) {
+                e.preventDefault()
+                e.stopPropagation()
+                setVaultMenuOpen(false)
+                requestAnimationFrame(() => editorRef.current?.focus())
+              }
+            }}
           >
-            <option value="">
-              {options?.vaultRoot || !openVault ? 'Main window vault' : `${openVault.name} (main window)`}
-            </option>
-            {vaultChoices.map((vault) => (
-              <option key={vault.root} value={vault.root}>
-                {vault.name}
-              </option>
-            ))}
-          </select>
+            <button
+              type="button"
+              onClick={() => setVaultMenuOpen((open) => !open)}
+              aria-label="Vault for Quick Note"
+              aria-haspopup="menu"
+              aria-expanded={vaultMenuOpen}
+              title={openVault ? `Saving to ${openVault.name}` : 'Vault for Quick Note'}
+              data-quick-vault-button
+              className="flex max-w-[10rem] items-center gap-1 rounded-md border border-paper-300/80 bg-paper-100 px-1.5 py-0.5 text-xs text-ink-700 hover:border-paper-400 focus:outline-none"
+            >
+              <span className="truncate">{vaultButtonLabel}</span>
+              <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0 text-ink-400">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+            {vaultMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Vault for Quick Note"
+                className="absolute right-0 top-7 z-20 w-56 rounded-lg border border-paper-300 bg-paper-100 p-1 text-xs text-ink-800 shadow-lg"
+              >
+                <div className="px-2 pb-1 pt-0.5 text-2xs uppercase tracking-wide text-ink-400">Save Quick notes to</div>
+                {[
+                  {
+                    root: null as string | null,
+                    name: options?.vaultRoot || !openVault ? 'Main window vault' : `${openVault.name} (main window)`
+                  },
+                  ...vaultChoices
+                ].map((choice) => {
+                  const chosen = (options?.vaultRoot ?? null) === choice.root
+                  return (
+                    <button
+                      key={choice.root ?? ''}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={chosen}
+                      data-quick-vault-choice={choice.root ?? ''}
+                      onClick={() => {
+                        setVaultMenuOpen(false)
+                        if (!chosen) void switchVault(choice.root)
+                        else requestAnimationFrame(() => editorRef.current?.focus())
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-paper-200"
+                    >
+                      <span className="w-3 shrink-0 text-accent">{chosen ? '✓' : ''}</span>
+                      <span className="min-w-0 flex-1 truncate">{choice.name}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </div>
         )}
         {optionsSupported && (
           <button
@@ -1033,6 +1113,7 @@ export function QuickCaptureApp(): JSX.Element {
           className="w-64 shrink-0 border-l border-paper-300/70 bg-paper-50/60"
           reloadKey={vaultNonce}
           onOpenTask={(task) => void openTaskNote(task)}
+          onOpenMeeting={openMeetingNote}
         />
       )}
       </div>

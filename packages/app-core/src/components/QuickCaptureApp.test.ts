@@ -626,3 +626,106 @@ describe('Quick Capture close shortcut (#893)', () => {
     expect(writeNote).not.toHaveBeenCalled()
   })
 })
+
+describe('Quick Note vault menu and meeting notes (Kiran, 2026-12-11)', () => {
+  let host: HTMLDivElement
+  let root: Root
+  const setQuickCaptureOptions = vi.fn()
+  const createNote = vi.fn()
+  const writeNote = vi.fn()
+  const readNote = vi.fn()
+  const vaults = [
+    { root: '/v/Work', name: 'Work', lastOpenedAt: 2 },
+    { root: '/v/Home', name: 'Home', lastOpenedAt: 1 }
+  ]
+  const meeting = {
+    uid: 'standup', key: 'standup@1', title: 'Standup',
+    start: new Date(Date.now() + 60 * 60_000).toISOString(),
+    end: new Date(Date.now() + 90 * 60_000).toISOString(),
+    allDay: false, location: null, description: null, url: null, organizer: null,
+    attendees: [], recurring: false, feedId: 'f', feedName: 'Work'
+  }
+
+  beforeEach(() => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    vi.clearAllMocks()
+    localStorage.clear()
+    Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] })
+    Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect() })
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    })
+    let options = { alwaysPinned: false, sidePanel: true, vaultRoot: null as string | null }
+    setQuickCaptureOptions.mockImplementation(async (patch: Partial<typeof options>) => {
+      options = { ...options, ...patch }
+      return options
+    })
+    createNote.mockImplementation(async (folder: string, title: string, sub?: string) => ({
+      path: `${folder}/${sub ? `${sub}/` : ''}${title}.md`, title, folder
+    }))
+    writeNote.mockResolvedValue(undefined)
+    readNote.mockResolvedValue({ body: '# Standup\n' })
+    Object.defineProperty(window, 'zen', {
+      configurable: true,
+      value: {
+        listNotes: vi.fn(async () => []),
+        getVaultSettings: vi.fn(async () => null),
+        onVaultChange: vi.fn(() => vi.fn()),
+        getQuickCapturePinned: vi.fn(async () => false),
+        getQuickCaptureOptions: vi.fn(async () => options),
+        setQuickCaptureOptions,
+        listLocalVaults: vi.fn(async () => vaults),
+        getCurrentVault: vi.fn(async () => ({ root: options.vaultRoot ?? '/v/Work', name: options.vaultRoot === '/v/Home' ? 'Home' : 'Work' })),
+        scanTasks: vi.fn(async () => []),
+        calendarMeetings: vi.fn(async () => ({ meetings: [meeting], failures: [] })),
+        listTemplates: vi.fn(async () => []),
+        platformSync: () => 'darwin',
+        windowClose: vi.fn(),
+        createNote,
+        writeNote,
+        readNote
+      }
+    })
+    host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+  })
+
+  afterEach(() => {
+    act(() => root.unmount())
+    host.remove()
+  })
+
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 5; i++) await act(async () => await new Promise((r) => setTimeout(r, 0)))
+  }
+
+  it('switches vaults from its own menu, not a system dropdown', async () => {
+    await act(async () => root.render(createElement(QuickCaptureApp)))
+    await settle()
+    expect(host.querySelector('select')).toBeNull()
+    const button = host.querySelector<HTMLButtonElement>('[data-quick-vault-button]')!
+    expect(button.textContent).toContain('Work')
+    await act(async () => button.click())
+    const home = host.querySelector<HTMLButtonElement>('[data-quick-vault-choice="/v/Home"]')!
+    await act(async () => home.click())
+    await settle()
+    expect(setQuickCaptureOptions).toHaveBeenCalledWith({ vaultRoot: '/v/Home' })
+    expect(host.querySelector('[role="menu"]')).toBeNull()
+    expect(host.querySelector('[data-quick-vault-button]')!.textContent).toContain('Home')
+  })
+
+  it('makes a meeting’s note from the calendar view and opens it here', async () => {
+    await act(async () => root.render(createElement(QuickCaptureApp)))
+    await settle()
+    const create = host.querySelector<HTMLButtonElement>('[data-quick-meeting-note]')!
+    expect(create.textContent).toBe('Create note')
+    await act(async () => create.click())
+    await settle()
+    expect(createNote).toHaveBeenCalledWith('inbox', expect.stringContaining('Standup'), 'Meetings')
+    expect(writeNote).toHaveBeenCalled()
+    expect(readNote).toHaveBeenCalledWith(expect.stringMatching(/^inbox\/Meetings\/.*Standup.*\.md$/))
+  })
+})

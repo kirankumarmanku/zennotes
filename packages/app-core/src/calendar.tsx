@@ -1,5 +1,16 @@
 import { CalendarPanel } from './components/CalendarPanel'
 export { QuickSidePanel } from './components/QuickSidePanel'
+import type { CalendarEvent } from '@shared/calendar-ics'
+
+/**
+ * Open a meeting's note, making it first when it has none (Inbox/Meetings,
+ * the same note Home's "+ Note" makes). For a host's Create note on a
+ * meeting, like the phone's Quick Note calendar sheet (Kiran, 2026-12-11).
+ * False when the note could not be made.
+ */
+export async function openMeetingNote(meeting: CalendarEvent): Promise<boolean> {
+  return (await useStore.getState().openMeetingNote(meeting)) !== null
+}
 import { useStore } from './store'
 import { isoDateStr, isoWeekStr, parseIsoDate } from './lib/calendar-data'
 import { buildDateNoteIndexes, normalizeVaultSettings } from './lib/vault-layout'
