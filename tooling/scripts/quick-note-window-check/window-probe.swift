@@ -44,7 +44,7 @@ case "info":
         "bounds": w[kCGWindowBounds as String] ?? [:],
       ]
     }
-  emit(["windows": all, "trusted": AXIsProcessTrusted()])
+  emit(["windows": all, "trusted": AXIsProcessTrusted()] as [String: Any])
 case "buttons":
   let pid = pid_t(args[2])!
   let app = AXUIElementCreateApplication(pid)
@@ -66,14 +66,15 @@ case "buttons":
         let hiddenErr = AXUIElementCopyAttributeValue(el, "AXHidden" as CFString, &hidden)
         var sz = CGSize.zero
         if let s = size { AXValueGetValue(s as! AXValue, .cgSize, &sz) }
-        row[name] = ["present": true, "hidden": hiddenErr == .success ? ((hidden as? Bool) ?? false) : NSNull(), "width": sz.width]
+        let shown: Any = hiddenErr == .success ? ((hidden as? Bool) ?? false) as Any : NSNull()
+        row[name] = ["present": true, "hidden": shown, "width": Double(sz.width)] as [String: Any]
       } else {
-        row[name] = ["present": false]
+        row[name] = ["present": false] as [String: Any]
       }
     }
     out.append(row)
   }
-  emit(["trusted": AXIsProcessTrusted(), "error": err.rawValue, "windows": out])
+  emit(["trusted": AXIsProcessTrusted(), "error": Int(err.rawValue), "windows": out] as [String: Any])
 case "drag":
   let x = Double(args[2])!, y = Double(args[3])!, dx = Double(args[4])!, dy = Double(args[5])!
   let src = CGEventSource(stateID: .hidSystemState)
@@ -92,7 +93,7 @@ case "drag":
   usleep(150_000)
   post(.leftMouseUp, x + dx, y + dy)
   usleep(300_000)
-  emit(["dragged": true, "trusted": AXIsProcessTrusted()])
+  emit(["dragged": true, "trusted": AXIsProcessTrusted()] as [String: Any])
 default:
   print("usage: window-probe info|buttons <pid> | drag x y dx dy")
   exit(2)
