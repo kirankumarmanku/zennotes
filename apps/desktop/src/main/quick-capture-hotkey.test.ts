@@ -5,7 +5,8 @@ import {
   defaultQuickCaptureHotkey,
   describeHotkey,
   hotkeyTakenMessage,
-  resolveQuickCaptureHotkey
+  resolveQuickCaptureHotkey,
+  saveQuickCaptureHotkey
 } from './quick-capture-hotkey'
 
 describe('Option+Space opens Quick capture on the Mac', () => {
@@ -61,5 +62,65 @@ describe('when another app already holds the shortcut', () => {
     const message = hotkeyTakenMessage('CommandOrControl+Shift+Space', 'darwin')
     expect(message).toContain('Cmd+Shift+Space is already used')
     expect(message).not.toContain('Raycast')
+  })
+})
+
+describe('Saving the Quick capture shortcut in Settings', () => {
+  /** A settings file and the system's shortcuts, in memory. */
+  function fakeMac(options: { saved?: string; refuse?: string[]; fileBroken?: boolean } = {}) {
+    let file = options.saved ?? 'CommandOrControl+Shift+Space'
+    let bound = file
+    const store = {
+      bind(accelerator: string) {
+        if (options.refuse?.includes(accelerator)) {
+          bound = ''
+          return { ok: false }
+        }
+        bound = accelerator
+        return { ok: true }
+      },
+      async readSaved() {
+        return file
+      },
+      async writeSaved(accelerator: string) {
+        if (!options.fileBroken) file = accelerator
+      }
+    }
+    return { store, bound: () => bound, file: () => file }
+  }
+
+  it('binds Option+Space, writes it, and reads it back after Settings reopens', async () => {
+    const mac = fakeMac()
+    const result = await saveQuickCaptureHotkey('Alt+Space', mac.store, 'darwin')
+    expect(result).toEqual({ ok: true, hotkey: 'Alt+Space' })
+    expect(mac.bound()).toBe('Alt+Space')
+    // Reopening Settings and restarting read the file.
+    expect(await mac.store.readSaved()).toBe('Alt+Space')
+    expect(resolveQuickCaptureHotkey(mac.file(), true, 'darwin')).toBe('Alt+Space')
+  })
+
+  it('says why and keeps the old shortcut when the system refuses the new one', async () => {
+    const mac = fakeMac({ refuse: ['Alt+Space'] })
+    const result = await saveQuickCaptureHotkey('Alt+Space', mac.store, 'darwin')
+    expect(result.ok).toBe(false)
+    expect(result.hotkey).toBe('CommandOrControl+Shift+Space')
+    expect(result.error).toContain('Option+Space is already used')
+    expect(mac.bound()).toBe('CommandOrControl+Shift+Space')
+    expect(mac.file()).toBe('CommandOrControl+Shift+Space')
+  })
+
+  it('does not call it saved when the settings file did not take it', async () => {
+    const mac = fakeMac({ fileBroken: true })
+    const result = await saveQuickCaptureHotkey('Alt+Space', mac.store, 'darwin')
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain("Option+Space couldn't be saved")
+    expect(mac.bound()).toBe('CommandOrControl+Shift+Space')
+  })
+
+  it('turns the shortcut off and keeps it off', async () => {
+    const mac = fakeMac({ saved: 'Alt+Space' })
+    expect(await saveQuickCaptureHotkey('', mac.store, 'darwin')).toEqual({ ok: true, hotkey: '' })
+    expect(mac.file()).toBe('')
+    expect(resolveQuickCaptureHotkey(mac.file(), true, 'darwin')).toBe('')
   })
 })

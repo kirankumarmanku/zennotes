@@ -7987,6 +7987,7 @@ function QuickCaptureHotkeyRow({
   const [draft, setDraft] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     void window.zen.getQuickCaptureHotkey().then((next) => setCurrent(next));
@@ -8035,14 +8036,29 @@ function QuickCaptureHotkeyRow({
   const apply = async (next: string): Promise<void> => {
     setSaving(true);
     setError(null);
+    setNotice(null);
     try {
       const result = await window.zen.setQuickCaptureHotkey(next);
+      // Show what the settings file holds now, not what was asked for, so
+      // the row never shows a shortcut that didn't save.
+      const saved = await window.zen
+        .getQuickCaptureHotkey()
+        .catch(() => (result.ok ? result.hotkey : current));
+      setCurrent(saved);
+      setDraft("");
+      setRecording(false);
       if (result.ok) {
-        setCurrent(result.hotkey);
-        setDraft("");
-        setRecording(false);
+        setNotice(
+          saved
+            ? `Saved. Press ${formatAcceleratorForDisplay(saved)} in any app to open Quick capture.`
+            : "Saved. Quick capture has no shortcut now.",
+        );
       } else {
-        setError(result.error ?? `Could not register "${next}"`);
+        setError(
+          `${next ? formatAcceleratorForDisplay(next) : "That change"} wasn't saved. ${
+            result.error ?? "Zotly couldn't use it."
+          }`,
+        );
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -8075,6 +8091,7 @@ function QuickCaptureHotkeyRow({
               setRecording(true);
               setDraft("");
               setError(null);
+              setNotice(null);
             }}
             className={[
               "rounded-xl border px-3 py-1.5 text-sm tabular-nums",
@@ -8132,7 +8149,19 @@ function QuickCaptureHotkeyRow({
           )}
         </div>
       </div>
-      {error && <div className="text-xs text-red-500">{error}</div>}
+      {error && (
+        <div
+          role="alert"
+          className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs leading-5 text-red-500"
+        >
+          {error}
+        </div>
+      )}
+      {!error && notice && (
+        <div className="text-xs leading-5 text-ink-500" data-quick-capture-saved>
+          {notice}
+        </div>
+      )}
     </div>
   );
 }

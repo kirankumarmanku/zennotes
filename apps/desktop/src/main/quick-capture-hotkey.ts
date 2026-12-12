@@ -75,3 +75,66 @@ export function hotkeyTakenMessage(accelerator: string, platform: NodeJS.Platfor
     ' Free it in that app, or pick another shortcut in Settings > Quick capture.'
   )
 }
+
+export interface QuickCaptureHotkeyStore {
+  /** Binds a shortcut system-wide ('' unbinds); false when it can't. */
+  bind(accelerator: string): { ok: boolean; error?: string }
+  /** The shortcut saved in the settings file. */
+  readSaved(): Promise<string>
+  /** Saves a shortcut picked in Settings to the settings file. */
+  writeSaved(accelerator: string): Promise<void>
+}
+
+export interface QuickCaptureHotkeySaveResult {
+  ok: boolean
+  /** What is saved now: the new shortcut, or the old one on failure. */
+  hotkey: string
+  /** Shown under the shortcut in Settings when ok is false. */
+  error?: string
+}
+
+/**
+ * Settings > Quick capture's Save: bind the new shortcut, write it to the
+ * settings file, and read the file back, so Save only reports success when
+ * the shortcut both works now and will still be there after a restart.
+ * When either fails, the old shortcut is bound again and kept.
+ */
+export async function saveQuickCaptureHotkey(
+  requested: string,
+  store: QuickCaptureHotkeyStore,
+  platform: NodeJS.Platform
+): Promise<QuickCaptureHotkeySaveResult> {
+  const next = requested.trim()
+  const previous = await store.readSaved()
+  const chord = next ? describeHotkey(next, platform) : 'Turning the shortcut off'
+  const putBack = (): void => {
+    if (previous !== next) store.bind(previous)
+  }
+
+  const bound = store.bind(next)
+  if (!bound.ok) {
+    putBack()
+    return {
+      ok: false,
+      hotkey: previous,
+      error: bound.error ?? hotkeyTakenMessage(next, platform)
+    }
+  }
+
+  let saved: string | null = null
+  try {
+    await store.writeSaved(next)
+    saved = await store.readSaved()
+  } catch {
+    saved = null
+  }
+  if (saved !== next) {
+    putBack()
+    return {
+      ok: false,
+      hotkey: previous,
+      error: `${chord} couldn't be saved to Zotly's settings file, so it would be lost on restart. Try again, or restart Zotly.`
+    }
+  }
+  return { ok: true, hotkey: next }
+}

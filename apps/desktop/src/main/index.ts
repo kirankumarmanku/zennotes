@@ -389,6 +389,7 @@ import {
 import {
   hotkeyTakenMessage,
   resolveQuickCaptureHotkey,
+  saveQuickCaptureHotkey,
 } from "./quick-capture-hotkey";
 import {
   checkForAppUpdates,
@@ -6577,24 +6578,27 @@ function registerIpc(): void {
   });
 
   handle(IPC.APP_SET_QUICK_CAPTURE_HOTKEY, async (_e, hotkey: string) => {
-    const trimmed = typeof hotkey === "string" ? hotkey.trim() : "";
-    const result = registerQuickCaptureHotkey(trimmed);
-    if (result.ok) {
-      await updateConfig((cfg) => ({
-        ...cfg,
-        quickCaptureHotkey: trimmed,
-        quickCaptureHotkeyChosen: true,
-      }));
-    } else {
-      // Registering let go of the old shortcut first: put it back, so a
-      // refused pick doesn't leave Quick capture with no shortcut at all.
-      // Keep the refusal as the problem Settings shows.
-      const saved = (await loadConfig()).quickCaptureHotkey;
-      if (saved && saved !== trimmed && registerQuickCaptureHotkey(saved).ok) {
-        quickCaptureHotkeyProblem = null;
-      }
-    }
-    return { ok: result.ok, hotkey: trimmed, error: result.error };
+    // Bind it, save it and read the settings file back; on any failure the
+    // old shortcut stays bound and saved, and Settings shows why.
+    const result = await saveQuickCaptureHotkey(
+      typeof hotkey === "string" ? hotkey : "",
+      {
+        bind: (accelerator) => registerQuickCaptureHotkey(accelerator),
+        readSaved: async () => (await loadConfig()).quickCaptureHotkey,
+        writeSaved: async (accelerator) => {
+          await updateConfig((cfg) => ({
+            ...cfg,
+            quickCaptureHotkey: accelerator,
+            quickCaptureHotkeyChosen: true,
+          }));
+        },
+      },
+      process.platform,
+    );
+    console.info(
+      `[zen:quick-capture] Settings saved ${JSON.stringify(hotkey)}: ${result.ok ? "ok" : `refused, kept ${JSON.stringify(result.hotkey)}: ${result.error}`}`,
+    );
+    return result;
   });
 
   // Why the saved shortcut isn't bound right now (another app holds it),
