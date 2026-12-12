@@ -3,6 +3,14 @@ import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { sanitizeRemoteHeaders, type RemoteHeader } from '@shared/remote-headers'
+import {
+  exportOldSecretsWithChild,
+  MIGRATED_MARKER_FILE,
+  OLD_SECRETS_FILE,
+  secretsFileName,
+  secretsReady,
+  type ExportResult
+} from './zotly-safe-storage'
 
 const KEYTAR_SERVICE = 'ZenNotes Remote Workspace'
 const KEYTAR_ACCOUNT_PREFIX = 'remote-workspace:'
@@ -11,7 +19,6 @@ const CLOUD_KEYTAR_ACCOUNT_PREFIX = 'cloud:'
 const CLOUD_E2EE_ACCOUNT_PREFIX = 'cloud-e2ee:'
 const HEADERS_ACCOUNT_PREFIX = 'remote-workspace-headers:'
 const HEADERS_FALLBACK_PREFIX = 'headers:'
-const FALLBACK_FILE = 'remote-workspace-secrets.json'
 
 let warnedAboutFallback = false
 let warnedAboutMissingSecureStorage = false
@@ -28,8 +35,10 @@ function accountName(id: string): string {
   return `${KEYTAR_ACCOUNT_PREFIX}${id}`
 }
 
+/** remote-workspace-secrets.json, or Zotly's own file on the Zotly Mac build
+ *  (zotly-safe-storage.ts says why). */
 function fallbackPath(): string {
-  return path.join(app.getPath('userData'), FALLBACK_FILE)
+  return path.join(app.getPath('userData'), secretsFileName())
 }
 
 async function loadKeytar(): Promise<KeytarModule | null> {
@@ -53,10 +62,10 @@ async function loadKeytar(): Promise<KeytarModule | null> {
 class UnreadableSecretsFile extends Error {}
 
 /** A missing file is an empty store; a file that cannot be parsed is not. */
-async function readFallbackSecrets(): Promise<SecretMap> {
+async function readFallbackSecrets(file: string = fallbackPath()): Promise<SecretMap> {
   let raw: string
   try {
-    raw = await fs.readFile(fallbackPath(), 'utf8')
+    raw = await fs.readFile(file, 'utf8')
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
     throw error
@@ -79,6 +88,7 @@ async function readFallbackSecrets(): Promise<SecretMap> {
 
 /** Reads never fail a caller: an unreadable store simply holds nothing usable. */
 async function loadFallbackSecrets(): Promise<SecretMap> {
+  await secretsReady()
   try {
     return await readFallbackSecrets()
   } catch (error) {
@@ -96,6 +106,7 @@ let fallbackUpdates: Promise<unknown> = Promise.resolve()
  */
 function updateFallbackSecrets(edit: (secrets: SecretMap) => void): Promise<void> {
   const run = fallbackUpdates.then(async () => {
+    await secretsReady()
     let secrets: SecretMap
     try {
       secrets = await readFallbackSecrets()
@@ -114,8 +125,7 @@ function updateFallbackSecrets(edit: (secrets: SecretMap) => void): Promise<void
 }
 
 /** Written to a private temporary file, synced, then renamed over the old one. */
-async function saveFallbackSecrets(next: SecretMap): Promise<void> {
-  const target = fallbackPath()
+async function saveFallbackSecrets(next: SecretMap, target: string = fallbackPath()): Promise<void> {
   await fs.mkdir(path.dirname(target), { recursive: true })
   const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`
   const handle = await fs.open(temporary, 'wx', 0o600)
@@ -629,4 +639,108 @@ export async function deleteCalendarFeedSecret(id: string): Promise<void> {
 /** Whether a secret saved now would be encrypted by the OS. */
 export function canStoreSecretsSecurely(): boolean {
   return safeStorage.isEncryptionAvailable()
+}
+
+export type SecretsMove = 'already' | 'nothing' | 'moved' | 'failed'
+
+/**
+ * Zotly Mac build only: copies the secrets saved under the shared
+ * "ZenNotes Safe Storage" key into Zotly's own file, encrypted with Zotly's
+ * own key (zotly-safe-storage.ts says why). Runs once, before any other read
+ * or write of the secrets; a marker file records that it is done. The old
+ * file is left as it was. On a failure (the old key was refused or the
+ * export timed out) nothing is marked, so the next start tries again.
+ */
+const MOVE_TRIES_FILE = 'zotly-secrets-move-tries'
+const MAX_MOVE_TRIES = 3
+
+export async function moveOldSecretsToOwnKey(
+  exportOld: (oldSecretsPath: string) => Promise<ExportResult> = exportOldSecretsWithChild
+): Promise<SecretsMove> {
+  const directory = app.getPath('userData')
+  const marker = path.join(directory, MIGRATED_MARKER_FILE)
+  const markDone = async (): Promise<void> => {
+    await fs.mkdir(directory, { recursive: true })
+    await fs.writeFile(marker, `${new Date().toISOString()}\n`, { mode: 0o600 })
+  }
+  try {
+    await fs.access(marker)
+    return 'already'
+  } catch {
+    // Not moved yet.
+  }
+  if (await loadKeytar()) {
+    await markDone()
+    return 'nothing'
+  }
+  const oldPath = path.join(directory, OLD_SECRETS_FILE)
+  if (oldPath === fallbackPath()) return 'nothing'
+  let old: SecretMap
+  try {
+    old = await readFallbackSecrets(oldPath)
+  } catch (error) {
+    console.warn('[secrets] could not read the old secrets file:', (error as Error).message)
+    await markDone()
+    return 'nothing'
+  }
+  let current: SecretMap
+  try {
+    current = await readFallbackSecrets()
+  } catch (error) {
+    // Never overwrite a file that cannot be read.
+    console.warn('[secrets] could not read the secrets file:', (error as Error).message)
+    return 'failed'
+  }
+  const toMove = Object.keys(old).filter((key) => !(key in current))
+  if (toMove.length === 0) {
+    await markDone()
+    return 'nothing'
+  }
+  const exported = await exportOld(oldPath)
+  if (!exported.ok) {
+    console.warn(`[secrets] the old secrets were not moved: ${exported.reason}`)
+    // Each try may put the old key's password prompt in front of the person.
+    // After a few refusals stop asking: the secrets can be entered again.
+    const triesFile = path.join(directory, MOVE_TRIES_FILE)
+    const tries = (Number.parseInt(await fs.readFile(triesFile, 'utf8').catch(() => '0'), 10) || 0) + 1
+    if (tries >= MAX_MOVE_TRIES) {
+      console.warn(`[secrets] gave up moving the old secrets after ${tries} tries`)
+      await markDone()
+    } else {
+      await fs.mkdir(directory, { recursive: true })
+      await fs.writeFile(triesFile, `${tries}\n`, { mode: 0o600 })
+    }
+    return 'failed'
+  }
+  const next: SecretMap = { ...current }
+  let moved = 0
+  for (const key of toMove) {
+    const plain = exported.secrets[key]
+    if (typeof plain !== 'string' || !plain) continue
+    const encoded = encodeSecret(plain)
+    if (!encoded) return 'failed'
+    next[key] = encoded
+    moved += 1
+  }
+  await saveFallbackSecrets(next)
+  await markDone()
+  console.info(`[secrets] moved ${moved} of ${toMove.length} saved secrets to Zotly's own keychain key`)
+  return 'moved'
+}
+
+/**
+ * For .github/workflows/zotly-keychain-check.yml: whether each saved secret
+ * still decrypts, as a short hash, never the secret itself.
+ */
+export async function describeSavedSecrets(): Promise<{
+  file: string
+  entries: Record<string, string | null>
+}> {
+  const { createHash } = await import('node:crypto')
+  const entries: Record<string, string | null> = {}
+  for (const [key, encoded] of Object.entries(await loadFallbackSecrets())) {
+    const plain = decodeSecret(encoded)
+    entries[key] = plain === null ? null : createHash('sha256').update(plain).digest('hex').slice(0, 12)
+  }
+  return { file: secretsFileName(), entries }
 }

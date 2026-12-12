@@ -1,0 +1,65 @@
+name: Zotly keychain prompt check
+
+# Builds two signed Zotly Mac apps from this commit (build numbers 9001 and
+# 9002, so the second is an update of the first) on GitHub's own Macs, never
+# Kiran's, and starts them over and over against a throwaway keychain that
+# already holds a "ZenNotes Safe Storage" item another program made. Each
+# start must finish without a keychain password prompt
+# (tooling/scripts/zotly-keychain-check.sh prints PASS/FAIL lines).
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "claude/keychain-check*"
+      - "claude/project-thread-i4ssie"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Keychain prompt on macos-15
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Carry the electron-builder keychain fix
+        run: node tooling/scripts/patch-electron-builder-keychain.mjs
+      - name: Build the desktop app
+        run: npx turbo run build --filter=@zennotes/desktop...
+      - name: Package two signed builds
+        env:
+          CSC_LINK: ${{ secrets.DEVELOPER_ID_CERT_P12_BASE64 }}
+          CSC_KEY_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/apps"
+          for n in 9001 9002; do
+            export ZOTLY_BUILD_NUMBER=$n ZOTLY_VERSION="2.99.$n"
+            (cd apps/desktop && npx electron-builder --mac dir --arm64 --config electron-builder.zotly.cjs --publish never)
+            rm -rf "$RUNNER_TEMP/apps/$n"
+            mkdir -p "$RUNNER_TEMP/apps/$n"
+            ditto dist/mac-arm64/ZenNotes.app "$RUNNER_TEMP/apps/$n/ZenNotes.app"
+            rm -rf dist/mac-arm64
+          done
+      - name: Get the newest released Zotly Mac app
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          echo "Release: $tag"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" -p "ZenNotes-*-mac-arm64.zip" -D "$RUNNER_TEMP/rel"
+          ditto -x -k "$(ls "$RUNNER_TEMP"/rel/ZenNotes-*-mac-arm64.zip | head -1)" "$RUNNER_TEMP/rel/app"
+      - name: Start the builds and watch for keychain prompts
+        timeout-minutes: 25
+        run: |
+          released=$(ls -d "$RUNNER_TEMP"/rel/app/*.app 2>/dev/null | head -1 || true)
+          tooling/scripts/zotly-keychain-check.sh \
+            "$RUNNER_TEMP/apps/9001/ZenNotes.app" "$RUNNER_TEMP/apps/9002/ZenNotes.app" $released
