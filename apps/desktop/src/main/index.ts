@@ -7094,8 +7094,11 @@ async function ensureQuickCaptureWindow(): Promise<BrowserWindow> {
     ...(mac ? { type: "panel" } : {}),
     show: false,
     frame: false,
-    titleBarStyle: mac ? "hiddenInset" : "hidden",
-    trafficLightPosition: { x: 12, y: 12 },
+    // No title bar: the window keeps its hidden one (so it still takes
+    // keyboard focus and resizes like before), and the close, minimize and
+    // zoom buttons are hidden below. Its own header is the drag handle, and
+    // Esc or the close shortcut hides it (Kiran, 2026-12-12).
+    titleBarStyle: "hidden",
     autoHideMenuBar: true,
     alwaysOnTop: true,
     skipTaskbar: !mac,
@@ -7115,6 +7118,8 @@ async function ensureQuickCaptureWindow(): Promise<BrowserWindow> {
       backgroundThrottling: false,
     },
   });
+
+  if (mac) hideQuickCaptureWindowButtons(win);
 
   // Restore the persisted pin state for this freshly created window. With
   // Always pin on it opens pinned whatever the pin was left at. A side view
@@ -7165,6 +7170,17 @@ async function ensureQuickCaptureWindow(): Promise<BrowserWindow> {
   return win;
 }
 
+/** Takes away the close, minimize and zoom buttons. macOS can put them back
+ *  when a window changes level or Space, so it runs again on each show. */
+function hideQuickCaptureWindowButtons(win: BrowserWindow): void {
+  if (win.isDestroyed()) return;
+  try {
+    win.setWindowButtonVisibility(false);
+  } catch {
+    // Not on macOS: there are no buttons to hide.
+  }
+}
+
 /** Reflect the current pin state on the live quick-capture window. Pinned uses
  *  a higher always-on-top level so it floats above other apps and fullscreen. */
 function applyQuickCapturePinned(): void {
@@ -7183,6 +7199,8 @@ function applyQuickCapturePinned(): void {
     } catch {
       // Older Electron builds without the options: leave it on its Space.
     }
+    // Moving a window onto every Space brings its buttons back.
+    hideQuickCaptureWindowButtons(win);
   }
 }
 
@@ -7262,6 +7280,7 @@ async function showQuickCaptureWindow(): Promise<void> {
   // on screen stays put: the user can see it, and a pinned panel sits where
   // it was placed.
   if (!win.isVisible()) moveQuickCaptureToPointerDisplay(win);
+  if (isMac()) hideQuickCaptureWindowButtons(win);
   win.show();
   win.focus();
 }

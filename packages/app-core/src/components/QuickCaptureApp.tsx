@@ -882,10 +882,13 @@ export function QuickCaptureApp(): JSX.Element {
       data-quick-capture
     >
       <header
-        className="glass-header flex shrink-0 items-center gap-2 border-b border-paper-300/70 px-4 py-2.5 pl-20"
+        className="glass-header flex shrink-0 items-center gap-2 border-b border-paper-300/70 py-2 pl-3.5 pr-3"
+        data-quick-header
         style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
       >
-        {/* Read-only title derived from the first line. The whole bar is
+        {/* No window buttons on the left any more (Kiran, 2026-12-12), so the
+            title starts at the edge.
+            Read-only title derived from the first line. The whole bar is
             the drag handle — there's no <input> here to steal the region
             (inputs are forced -webkit-app-region: no-drag globally, which
             is what previously left the window impossible to move). */}
