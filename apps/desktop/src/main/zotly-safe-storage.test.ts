@@ -184,6 +184,18 @@ describe('moving the old secrets to Zotly’s own key', () => {
     expect(await getS3SyncSecret('vault-a')).toBe('aws-secret-a')
   })
 
+  it('stops asking after three refusals', async () => {
+    await writeOld({ 's3-sync:vault-a': seal('old', 'aws-secret-a') })
+    let asked = 0
+    const refuse = async () => {
+      asked += 1
+      return { ok: false as const, reason: 'denied' }
+    }
+    for (let i = 0; i < 3; i += 1) await expect(moveOldSecretsToOwnKey(refuse)).resolves.toBe('failed')
+    await expect(moveOldSecretsToOwnKey(refuse)).resolves.toBe('already')
+    expect(asked).toBe(3)
+  })
+
   it('never overwrites its own file when that file cannot be read', async () => {
     await writeOld({ 's3-sync:vault-a': seal('old', 'aws-secret-a') })
     await writeFile(join(machine.userData, ZOTLY_SECRETS_FILE), '{not json')

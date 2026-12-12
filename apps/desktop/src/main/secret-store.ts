@@ -651,6 +651,9 @@ export type SecretsMove = 'already' | 'nothing' | 'moved' | 'failed'
  * file is left as it was. On a failure (the old key was refused or the
  * export timed out) nothing is marked, so the next start tries again.
  */
+const MOVE_TRIES_FILE = 'zotly-secrets-move-tries'
+const MAX_MOVE_TRIES = 3
+
 export async function moveOldSecretsToOwnKey(
   exportOld: (oldSecretsPath: string) => Promise<ExportResult> = exportOldSecretsWithChild
 ): Promise<SecretsMove> {
@@ -696,6 +699,17 @@ export async function moveOldSecretsToOwnKey(
   const exported = await exportOld(oldPath)
   if (!exported.ok) {
     console.warn(`[secrets] the old secrets were not moved: ${exported.reason}`)
+    // Each try may put the old key's password prompt in front of the person.
+    // After a few refusals stop asking: the secrets can be entered again.
+    const triesFile = path.join(directory, MOVE_TRIES_FILE)
+    const tries = (Number.parseInt(await fs.readFile(triesFile, 'utf8').catch(() => '0'), 10) || 0) + 1
+    if (tries >= MAX_MOVE_TRIES) {
+      console.warn(`[secrets] gave up moving the old secrets after ${tries} tries`)
+      await markDone()
+    } else {
+      await fs.mkdir(directory, { recursive: true })
+      await fs.writeFile(triesFile, `${tries}\n`, { mode: 0o600 })
+    }
     return 'failed'
   }
   const next: SecretMap = { ...current }
