@@ -1,0 +1,93 @@
+name: Zotly Quick capture shortcut check
+
+# Starts the desktop app on GitHub's own Macs (never Kiran's) and checks the
+# Quick capture shortcut end to end: Settings > Quick capture records and saves
+# Option+Space, the choice is still there after closing Settings and after a
+# restart, and pressing Option+Space in another app opens Quick capture.
+# Also asks macOS which chords it lets an app bind at all.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "claude/hotkey-check*"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Shortcut on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15, macos-26]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: sw_vers
+      - run: npm ci
+      - name: Build the desktop app
+        run: npx turbo run build --filter=@zennotes/desktop...
+      - name: Find Electron
+        run: echo "ELECTRON=$(cd apps/desktop && node -p "require('electron')")" >> "$GITHUB_ENV"
+      - name: Which chords macOS lets an app bind
+        run: '"$ELECTRON" tooling/scripts/hotkey-register-probe'
+      - name: What Zotly gets when another app already holds Option+Space
+        run: |
+          "$ELECTRON" tooling/scripts/hotkey-register-probe --hold Alt+Space --user-data-dir="$RUNNER_TEMP/holder" &
+          sleep 5
+          "$ELECTRON" tooling/scripts/hotkey-register-probe --user-data-dir="$RUNNER_TEMP/probe"
+          wait || true
+      - name: What Zotly gets when another app holds Option+Space exclusively
+        if: success() || failure()
+        run: |
+          swiftc tooling/scripts/hotkey-register-probe/exclusive-holder.swift -o "$RUNNER_TEMP/exclusive-holder"
+          "$RUNNER_TEMP/exclusive-holder" &
+          sleep 5
+          "$ELECTRON" tooling/scripts/hotkey-register-probe --user-data-dir="$RUNNER_TEMP/probe2"
+          wait || true
+      - name: Save, reopen, restart and press Option+Space (this commit)
+        if: success() || failure()
+        timeout-minutes: 8
+        run: node tooling/scripts/quick-capture-hotkey-e2e.mjs "$ELECTRON" -- apps/desktop
+      - name: The same with the newest released Zotly Mac app
+        if: success() || failure()
+        timeout-minutes: 8
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          arch=$(uname -m); [ "$arch" = x86_64 ] && arch=x64
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          echo "Release: $tag"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" -p "ZenNotes-*-mac-${arch}.zip" -D "$RUNNER_TEMP/rel"
+          ditto -x -k "$(ls "$RUNNER_TEMP"/rel/ZenNotes-*-mac-${arch}.zip | head -1)" "$RUNNER_TEMP/rel/app"
+          app=$(ls -d "$RUNNER_TEMP/rel/app/"*.app | head -1)
+          exe=$(ls "$app/Contents/MacOS/" | head -1)
+          defaults read "$app/Contents/Info.plist" CFBundleShortVersionString
+          mkdir -p "$RUNNER_TEMP/shots"
+          # --use-mock-keychain: the runner's login keychain asks for a password the
+          # first time a signed app reads its safe storage, which stalls the app.
+          ZN_E2E_SHOTS="$RUNNER_TEMP/shots" node tooling/scripts/quick-capture-hotkey-e2e.mjs "$app/Contents/MacOS/$exe" -- --use-mock-keychain
+      - name: Print the screenshots into the log
+        if: success() || failure()
+        run: |
+          for f in "$RUNNER_TEMP"/shots/*.png; do
+            [ -f "$f" ] || continue
+            sips -Z 1000 -s format jpeg -s formatOptions 45 "$f" --out "${f%.png}.jpg" >/dev/null
+            echo "SHOT-BEGIN $(basename "$f")"
+            base64 -i "${f%.png}.jpg" | fold -w 4000
+            echo "SHOT-END"
+          done
+      - name: Keep the screenshots
+        if: success() || failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hotkey-check-${{ matrix.os }}
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
