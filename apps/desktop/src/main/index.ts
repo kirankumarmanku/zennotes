@@ -1,3 +1,6 @@
+// First, so the Zotly Mac build's secrets-export process sets itself up before
+// anything else in the main process runs (zotly-safe-storage.ts).
+import "./zotly-safe-storage";
 import {
   app,
   autoUpdater as nativeAutoUpdater,
@@ -229,7 +232,10 @@ import {
   setCloudServiceSecret,
   setRemoteWorkspaceHeaders,
   setRemoteWorkspaceSecret,
+  moveOldSecretsToOwnKey,
+  describeSavedSecrets,
 } from "./secret-store";
+import { appNameBeforeReady } from "./zotly-safe-storage";
 import {
   canStoreSecretsSecurely as canStoreS3SecretsSecurely,
   deleteS3SyncSecret,
@@ -7334,7 +7340,27 @@ function bindQuickCaptureHotkey(hotkey: string): {
 // About panel all show "ZenNotes" instead of the default "Electron"
 // during dev. electron-builder handles this for packaged builds via
 // `productName`, but in `npm run dev` we have to announce it ourselves.
-app.setName("ZenNotes");
+// The Zotly Mac build carries its own keychain key's name until `ready`, then
+// "ZenNotes" again (zotly-safe-storage.ts says why).
+app.setName(appNameBeforeReady("ZenNotes", () => moveOldSecretsToOwnKey()));
+// Test hook for .github/workflows/zotly-keychain-check.yml, only with
+// ZEN_PERF=1 like the userData override above: once the app is ready, write
+// whether the saved secrets still decrypt (hashes, never the secrets) to the
+// given file and quit. The app hanging on a keychain prompt writes nothing.
+const keychainSelfTestFile =
+  process.env["ZEN_PERF"] === "1"
+    ? process.env["ZOTLY_KEYCHAIN_SELFTEST"]?.trim()
+    : undefined;
+if (keychainSelfTestFile) {
+  void app.whenReady().then(async () => {
+    const report = {
+      canStoreSecurely: canStoreS3SecretsSecurely(),
+      ...(await describeSavedSecrets()),
+    };
+    await fsp.writeFile(keychainSelfTestFile, JSON.stringify(report, null, 2));
+    app.exit(0);
+  });
+}
 if (isMac()) {
   app.setAboutPanelOptions({
     applicationName: "ZenNotes",
