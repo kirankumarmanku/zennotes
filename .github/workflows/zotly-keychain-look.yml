@@ -1,0 +1,61 @@
+name: Zotly keychain look (read only)
+
+# Runs once on Kiran's own Mac (the zotly runner) to see why Zotly asks for the
+# keychain password at every launch. Read only: it lists the keychain search
+# list and reads the attributes and access lists of Zotly's own items, never a
+# secret. Home folder paths are printed as ~ since the log is public.
+
+on:
+  push:
+    branches:
+      - "claude/project-thread-i4ssie"
+    paths:
+      - ".github/workflows/zotly-keychain-look.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  look:
+    runs-on: [self-hosted, macOS, ARM64, zotly]
+    timeout-minutes: 10
+    steps:
+      - name: Look
+        shell: bash
+        run: |
+          set +e
+          s() { sed "s#${HOME}#~#g"; }
+          echo "== macOS"; sw_vers
+          echo "== search list"; security list-keychains -d user | s
+          echo "== default"; security default-keychain -d user | s
+          echo "== login"; security login-keychain -d user | s
+          echo "== files in the search list"
+          security list-keychains -d user | tr -d '"' | while read -r k; do
+            [ -n "$k" ] || continue
+            printf '%s exists=%s\n' "$k" "$([ -e "$k" ] && echo yes || echo no)"
+          done | s
+          echo "== electron-builder caches"; ls -la "$HOME/Library/Caches/electron-builder" 2>&1 | grep -i keychain | s
+          echo "== ZenNotes apps"
+          mdfind "kMDItemCFBundleIdentifier == 'com.adibhanna.zennotes' || kMDItemCFBundleIdentifier == 'com.kirankumarmanku.zennotes'" | grep -v '/_work/' | while read -r a; do
+            echo "-- $a" | s
+            /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' -c 'Print :CFBundleShortVersionString' -c 'Print :CFBundleVersion' "$a/Contents/Info.plist" 2>&1
+            codesign -dv "$a" 2>&1 | grep -E '^(Identifier|TeamIdentifier|Authority|Signature|CDHash)='
+            codesign -d -r- "$a" 2>&1 | grep designated
+            codesign --verify --deep --strict "$a" >/dev/null 2>&1; echo "verify=$?"
+          done
+          echo "== running"; pgrep -fl 'ZenNotes.app/Contents/MacOS/ZenNotes$' | s
+          LOGIN="$(security login-keychain -d user | tr -d ' "')"
+          for svc in "ZenNotes Safe Storage" "Zotly Safe Storage" "Electron Safe Storage" "ZenNotes S3 Sync" "ZenNotes Calendar Feeds"; do
+            echo "== item: $svc (login keychain only)"
+            security find-generic-password -s "$svc" "$LOGIN" 2>&1 | grep -E '"acct"|"svce"|"cdat"|"mdat"|"crtr"|could not' | s
+          done
+          echo "== access lists of the safe storage items"
+          ( security dump-keychain -a "$LOGIN" 2>/dev/null > "$RUNNER_TEMP/kc.txt" ) &
+          pid=$!; for i in $(seq 1 30); do kill -0 $pid 2>/dev/null || break; sleep 1; done; kill $pid 2>/dev/null
+          awk 'function flush(){ if (blk ~ /"svce"<blob>="(ZenNotes|Zotly|Electron) Safe Storage"/) print blk "\n----"; blk="" }
+               /^keychain: /{flush()} {blk = blk $0 "\n"} END{flush()}' "$RUNNER_TEMP/kc.txt" | s
+          rm -f "$RUNNER_TEMP/kc.txt"
+          echo "== secrets file keys (names only)"
+          f="$HOME/Library/Application Support/ZenNotes/remote-workspace-secrets.json"
+          [ -f "$f" ] && /usr/bin/python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len(d), sorted(set(k.split(":")[0] for k in d)))' "$f"
+          exit 0
