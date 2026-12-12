@@ -1,0 +1,62 @@
+name: Zotly Quick Note window check
+
+# Starts the desktop app built from the commit on GitHub's own Macs (never
+# Kiran's) and checks the Quick Note window as a person sees it: no title bar
+# buttons, it moves when its header is dragged, Esc closes it, it opens again,
+# and the pin, vault picker and calendar and tasks side view still work.
+# Screenshots go into the log and the run's files. The check reports what it
+# saw and does not fail the run, so a finding sends no failure mail.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "claude/quick-note-check*"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Quick Note on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build the desktop app
+        run: npx turbo run build --filter=@zennotes/desktop...
+      - name: Build the window probe
+        run: swiftc tooling/scripts/quick-note-window-check/window-probe.swift -o "$RUNNER_TEMP/window-probe"
+      - name: Check the Quick Note window
+        timeout-minutes: 8
+        run: |
+          mkdir -p "$RUNNER_TEMP/shots"
+          ELECTRON=$(cd apps/desktop && node -p "require('electron')")
+          ZN_E2E_SHOTS="$RUNNER_TEMP/shots" node tooling/scripts/quick-note-window-check/check.mjs "$RUNNER_TEMP/window-probe" "$ELECTRON" -- apps/desktop || true
+      - name: Print the screenshots into the log
+        if: always()
+        run: |
+          for f in "$RUNNER_TEMP"/shots/*.png; do
+            [ -f "$f" ] || continue
+            sips -Z 1100 -s format jpeg -s formatOptions 55 "$f" --out "${f%.png}.jpg" >/dev/null
+            echo "SHOT-BEGIN $(basename "$f")"
+            base64 -i "${f%.png}.jpg" | fold -w 4000
+            echo "SHOT-END"
+          done
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: quick-note-check-${{ matrix.os }}
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
