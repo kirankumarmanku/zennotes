@@ -1,5 +1,6 @@
 // Checks the Quick Note window in the running app on a real Mac (GitHub's,
-// never anyone's own): it has no title bar buttons (close, minimize, zoom),
+// never anyone's own): its Add a task button starts a task, it has no title
+// bar buttons (close, minimize, zoom),
 // it still moves when its header is dragged, Esc closes it and the shortcut
 // path opens it again, and the pin, vault picker and calendar and tasks
 // side view still work.
@@ -226,6 +227,18 @@ async function main() {
     note('window buttons (open)', probeJson('buttons', String(child.pid)))
     note('header drag region', await quick.evaluate(`getComputedStyle(document.querySelector('[data-quick-header]')).webkitAppRegion ?? getComputedStyle(document.querySelector('[data-quick-header]')).getPropertyValue('-webkit-app-region')`))
     note('header left padding', await quick.evaluate(`getComputedStyle(document.querySelector('[data-quick-header]')).paddingLeft`))
+
+    // Add a task: type a line, press the button, type the task.
+    await quick.evaluate(`document.querySelector('.cm-content')?.focus()`)
+    await quick.send('Input.insertText', { text: 'Groceries' })
+    await sleep(300)
+    note('add-task button', await quick.evaluate(`(() => { const b = document.querySelector('[data-quick-add-task]'); if (!b) return 'missing'; b.click(); return 'clicked' })()`))
+    await sleep(300)
+    await quick.send('Input.insertText', { text: 'Call the plumber' })
+    await sleep(500)
+    note('note text after add task', await quick.evaluate(`[...document.querySelectorAll('.cm-line')].map((l) => l.textContent)`))
+    note('task checkbox drawn', await quick.evaluate(`!!document.querySelector('.cm-content input[type="checkbox"], .cm-content [class*="task"], .cm-content [class*="checkbox"]')`))
+    shot('add-task', quickWindow(child.pid).pick?.id)
 
     // Drag the header with the real mouse and see whether the window moved.
     if (win.pick) {

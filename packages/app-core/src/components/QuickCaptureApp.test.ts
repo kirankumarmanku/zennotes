@@ -729,3 +729,67 @@ describe('Quick Note vault menu and meeting notes (Kiran, 2026-12-11)', () => {
     expect(readNote).toHaveBeenCalledWith(expect.stringMatching(/^inbox\/Meetings\/.*Standup.*\.md$/))
   })
 })
+
+describe('Quick Note add-task button (Kiran, 2026-12-12)', () => {
+  let host: HTMLDivElement
+  let root: Root
+
+  beforeEach(() => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    vi.clearAllMocks()
+    localStorage.clear()
+    Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] })
+    Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect() })
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    })
+    Object.defineProperty(window, 'zen', {
+      configurable: true,
+      value: {
+        listNotes: vi.fn(async () => []),
+        onVaultChange: vi.fn(() => vi.fn()),
+        getQuickCapturePinned: vi.fn(async () => false),
+        platformSync: () => 'darwin',
+        windowClose: vi.fn(),
+        createNote: vi.fn(),
+        writeNote: vi.fn()
+      }
+    })
+    host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+  })
+
+  afterEach(() => {
+    act(() => root.unmount())
+    host.remove()
+  })
+
+  it('starts a new task under the line the caret is on', async () => {
+    await act(async () => root.render(createElement(QuickCaptureApp)))
+    const view = EditorView.findFromDOM(host.querySelector('.cm-editor')!)!
+    act(() => {
+      view.dispatch({ changes: { from: 0, insert: 'Groceries\nmilk' }, selection: { anchor: 4 } })
+    })
+    const button = host.querySelector<HTMLButtonElement>('[data-quick-add-task]')
+    expect(button?.getAttribute('aria-label')).toBe('Add a task')
+    act(() => button!.click())
+    expect(view.state.doc.toString()).toBe('Groceries\n- [ ] \nmilk')
+    expect(view.state.selection.main.head).toBe('Groceries\n- [ ] '.length)
+    // On the empty task, typing fills it in.
+    act(() => view.dispatch(view.state.replaceSelection('Call the plumber')))
+    expect(view.state.doc.toString()).toBe('Groceries\n- [ ] Call the plumber\nmilk')
+  })
+
+  it('makes a blank line the task', async () => {
+    await act(async () => root.render(createElement(QuickCaptureApp)))
+    const view = EditorView.findFromDOM(host.querySelector('.cm-editor')!)!
+    act(() => {
+      view.dispatch({ changes: { from: 0, insert: 'Notes\n\n' }, selection: { anchor: 6 } })
+    })
+    act(() => host.querySelector<HTMLButtonElement>('[data-quick-add-task]')!.click())
+    expect(view.state.doc.toString()).toBe('Notes\n- [ ] \n')
+  })
+})

@@ -100,7 +100,8 @@ import {
 import { isPrimaryNotesAtRoot, noteFolderSubpath } from '../lib/vault-layout'
 import { isPaletteNextKey, isPalettePreviousKey } from '../lib/palette-nav'
 import { isImeComposing } from '../lib/ime'
-import { CalendarIcon, MoreIcon, PinIcon } from './icons'
+import { CalendarIcon, MoreIcon, PinIcon, TaskPlusIcon } from './icons'
+import { insertNewTask } from '../lib/editor-commands'
 import { QuickSidePanel } from './QuickSidePanel'
 import { ensureMeetingNote } from '../lib/meeting-note-open'
 import { headingFolding } from '../lib/cm-heading-fold'
@@ -978,6 +979,25 @@ export function QuickCaptureApp(): JSX.Element {
             )}
           </div>
         )}
+        {/* Add a task straight from Quick Note (Kiran, 2026-12-12): a new
+            empty task under the line you're on, caret in it. */}
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            const view = editorRef.current
+            if (!view) return
+            insertNewTask(view)
+            view.focus()
+          }}
+          title="Add a task"
+          aria-label="Add a task"
+          data-quick-add-task
+          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-ink-400 transition-colors hover:bg-paper-200 hover:text-ink-700"
+        >
+          <TaskPlusIcon width={15} height={15} />
+        </button>
         {optionsSupported && (
           <button
             type="button"

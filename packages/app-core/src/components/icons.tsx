@@ -476,6 +476,16 @@ export const CheckSquareIcon = (p: IconProps): JSX.Element => (
   </I>
 )
 
+/** A task box with a plus: add a new task (Quick Note, Kiran 2026-12-12). */
+export const TaskPlusIcon = (p: IconProps): JSX.Element => (
+  <I {...p}>
+    <rect x="3.5" y="3.5" width="12" height="12" rx="2.5" />
+    <path d="m6.5 9.5 2 2 4-4" />
+    <path d="M18.5 14.5v6" />
+    <path d="M15.5 17.5h6" />
+  </I>
+)
+
 export const DocumentIcon = (p: IconProps): JSX.Element => (
   <I {...p}>
     <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z" />

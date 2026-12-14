@@ -89,6 +89,7 @@ export type EditorCommand =
   | 'toggle-inline-code'
   | 'set-bullet-list'
   | 'set-task-list'
+  | 'new-task'
   | 'cycle-heading'
   | 'insert-link'
   | 'insert-wikilink'

@@ -29,6 +29,38 @@ function applyBlockType(view: EditorView, type: BlockType): boolean {
   return setBlockType(view, type)
 }
 
+// Leading indentation and blockquote markers, kept on the new task's line.
+const NEW_TASK_PREFIX_RE = /^[ \t]*(?:>[ \t]?)*/
+
+/**
+ * Starts a new, empty task and puts the caret in it. A blank line becomes the
+ * task; on a line with text the task goes on a new line under it, at the
+ * same indentation, so nothing already written is changed.
+ */
+export function insertNewTask(view: EditorView): boolean {
+  const { state } = view
+  const line = state.doc.lineAt(state.selection.main.head)
+  const prefix = NEW_TASK_PREFIX_RE.exec(line.text)![0]
+  if (line.text.trim() === '' || line.text.trim() === '>') {
+    const insert = `${prefix}- [ ] `
+    view.dispatch({
+      changes: { from: line.from, to: line.to, insert },
+      selection: { anchor: line.from + insert.length },
+      scrollIntoView: true,
+      userEvent: 'input'
+    })
+    return true
+  }
+  const insert = `\n${prefix}- [ ] `
+  view.dispatch({
+    changes: { from: line.to, insert },
+    selection: { anchor: line.to + insert.length },
+    scrollIntoView: true,
+    userEvent: 'input'
+  })
+  return true
+}
+
 function cycleHeading(view: EditorView): boolean {
   const line = view.state.doc.lineAt(view.state.selection.main.from)
   const level = line.text.match(/^(#{1,6})\s/)?.[1].length ?? 0
@@ -92,6 +124,9 @@ export function runNoteEditorCommand(view: EditorView, command: EditorCommand): 
       break
     case 'set-task-list':
       handled = applyBlockType(view, 'todo')
+      break
+    case 'new-task':
+      handled = insertNewTask(view)
       break
     case 'cycle-heading':
       handled = cycleHeading(view)
