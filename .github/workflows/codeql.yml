@@ -1,13 +1,9 @@
 name: CodeQL
 
+# Zotly: Kiran asked to stop the Linux runs on this fork (2026-12-15), so this
+# runs only by hand from the Actions tab.
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-  schedule:
-    # Weekly scan on Sundays at 04:17 UTC so it doesn't fight the weekday CI queue.
-    - cron: '17 4 * * 0'
+  workflow_dispatch:
 
 permissions:
   actions: read

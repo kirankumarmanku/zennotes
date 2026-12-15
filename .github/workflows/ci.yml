@@ -1,10 +1,9 @@
 name: CI
 
+# Zotly: Kiran asked to stop the Linux runs on this fork (2026-12-15), so this
+# runs only by hand from the Actions tab.
 on:
-  push:
-    branches:
-      - main
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read

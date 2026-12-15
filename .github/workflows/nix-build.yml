@@ -5,12 +5,9 @@ name: Nix build
 # maintainers don't have a Nix machine to test on locally). The server's Nix
 # build lives in ZenNotes/znserver.
 
+# Zotly: Kiran asked to stop the Linux runs on this fork (2026-12-15), so this
+# runs only by hand from the Actions tab.
 on:
-  push:
-    branches: [main]
-    paths: ['flake.nix', 'flake.lock', 'packaging/nix/**', '.github/workflows/nix-build.yml']
-  pull_request:
-    paths: ['flake.nix', 'flake.lock', 'packaging/nix/**', '.github/workflows/nix-build.yml']
   workflow_dispatch:
 
 permissions:

@@ -1,16 +1,9 @@
 name: Self-hosted web artifact boundary
 
+# Zotly: Kiran asked to stop the Linux runs on this fork (2026-12-15), so this
+# runs only by hand from the Actions tab.
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - 'apps/web/**'
-      - 'packages/**'
-      - 'tooling/scripts/**'
-      - 'package*.json'
-      - 'tsconfig.base.json'
-      - 'LICENSE'
-      - '.github/workflows/web-artifact.yml'
 
 permissions:
   contents: read

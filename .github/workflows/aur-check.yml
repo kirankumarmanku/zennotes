@@ -2,14 +2,9 @@ name: AUR package check
 
 # Verifies packaging/aur/PKGBUILD actually builds, in a real Arch container —
 # so the AUR package can be validated without owning a Linux machine.
+# Zotly: Kiran asked to stop the Linux runs on this fork (2026-12-15), so this
+# runs only by hand from the Actions tab.
 on:
-  push:
-    paths:
-      - "packaging/aur/**"
-      - ".github/workflows/aur-check.yml"
-  pull_request:
-    paths:
-      - "packaging/aur/**"
   workflow_dispatch:
 
 jobs:
