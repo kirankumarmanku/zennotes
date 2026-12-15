@@ -229,14 +229,20 @@ async function main() {
     note('header left padding', await quick.evaluate(`getComputedStyle(document.querySelector('[data-quick-header]')).paddingLeft`))
 
     // Add a task: type a line, press the button, type the task.
+    // The runner's window is not the key window, so typed text has nowhere to
+    // go unless the page is told it has focus.
+    await quick.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {})
     await quick.evaluate(`document.querySelector('.cm-content')?.focus()`)
     await quick.send('Input.insertText', { text: 'Groceries' })
+    await sleep(300)
+    note('note text before add task', await quick.evaluate(`[...document.querySelectorAll('.cm-line')].map((l) => l.textContent)`))
     await sleep(300)
     note('add-task button', await quick.evaluate(`(() => { const b = document.querySelector('[data-quick-add-task]'); if (!b) return 'missing'; b.click(); return 'clicked' })()`))
     await sleep(300)
     await quick.send('Input.insertText', { text: 'Call the plumber' })
     await sleep(500)
     note('note text after add task', await quick.evaluate(`[...document.querySelectorAll('.cm-line')].map((l) => l.textContent)`))
+    note('header title after add task', await quick.evaluate(`document.querySelector('[data-quick-header]')?.textContent?.trim().slice(0, 60)`))
     note('task checkbox drawn', await quick.evaluate(`!!document.querySelector('.cm-content input[type="checkbox"], .cm-content [class*="task"], .cm-content [class*="checkbox"]')`))
     shot('add-task', quickWindow(child.pid).pick?.id)
 

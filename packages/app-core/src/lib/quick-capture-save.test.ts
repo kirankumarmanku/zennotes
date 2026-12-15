@@ -31,6 +31,17 @@ describe('deriveTitleFromBody', () => {
     expect(deriveTitleFromBody('* bullet')).toBe('bullet')
   })
 
+  it('names a note that starts with a task by the task text (Kiran, 2026-12-12)', () => {
+    expect(deriveTitleFromBody('- [ ] Call the plumber')).toBe('Call the plumber')
+    expect(deriveTitleFromBody('- [x] Done already')).toBe('Done already')
+    expect(deriveTitleFromBody('> - [ ] Quoted task')).toBe('Quoted task')
+  })
+
+  it('skips a task line that has no text yet', () => {
+    expect(deriveTitleFromBody('- [ ] ')).toBe('')
+    expect(deriveTitleFromBody('- [ ] \nGroceries')).toBe('Groceries')
+  })
+
   it('caps the title at 80 characters', () => {
     const long = 'x'.repeat(200)
     expect(deriveTitleFromBody(long)).toHaveLength(80)

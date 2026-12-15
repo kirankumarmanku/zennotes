@@ -15,7 +15,15 @@ export function deriveTitleFromBody(body: string): string {
     if (!line) continue
     const heading = line.match(/^#{1,6}\s+(.+)$/u)
     if (heading) return heading[1].trim().slice(0, 80)
-    return line.replace(/^[*\-+>\s]+/u, '').slice(0, 80)
+    // A task line names the note by its text, not its checkbox: the Quick
+    // Note add-task button starts a note with `- [ ] ` (Kiran, 2026-12-12).
+    // A bare marker with no text yet falls through to the next line.
+    const text = line
+      .replace(/^[*\-+>\s]+/u, '')
+      .replace(/^\[[ xX]\]\s*/u, '')
+      .trim()
+    if (!text) continue
+    return text.slice(0, 80)
   }
   return ''
 }
