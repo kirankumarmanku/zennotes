@@ -5,9 +5,9 @@ name: Verify release channels
 # release. Runs daily so any drift goes red within a day and stays red until the
 # stale channel is republished. Run manually right after publishing a release to
 # confirm every public channel picked up the new version.
+# Zotly: Kiran asked to stop the Linux runs on this fork (2026-12-15), so this
+# runs only by hand from the Actions tab.
 on:
-  schedule:
-    - cron: "0 9 * * *"
   workflow_dispatch:
     inputs:
       version:

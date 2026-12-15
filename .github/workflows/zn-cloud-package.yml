@@ -6,6 +6,8 @@ name: zn-cloud package
 # and types the version; a maintainer then approves it on npmjs.com. See
 # "Publishing" in docs/ideas/cloud-headless.md.
 
+# Zotly: Kiran asked to stop the Linux runs on this fork (2026-12-15), so this
+# runs only by hand from the Actions tab.
 on:
   workflow_dispatch:
     inputs:
@@ -13,18 +15,6 @@ on:
         description: 'To publish to npm, type the version being published (for example 2.96.0) and run this from its tag. Leave empty to only build and check.'
         required: false
         default: ''
-  pull_request:
-    paths:
-      - 'apps/headless/**'
-      - 'packages/cloud-node/**'
-      - 'packages/shared-domain/**'
-      - 'packages/bridge-contract/**'
-      - 'tooling/scripts/pack-zn-cloud.mjs'
-      - 'tooling/scripts/pack-zn-cloud.test.mjs'
-      - 'tooling/scripts/pack-shared-package.mjs'
-      - 'package*.json'
-      - 'LICENSE'
-      - '.github/workflows/zn-cloud-package.yml'
 
 permissions:
   contents: read
