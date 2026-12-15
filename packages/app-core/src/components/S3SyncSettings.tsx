@@ -6,7 +6,7 @@ import type {
   S3SyncStatus
 } from '@zennotes/bridge-contract/s3-sync'
 import { Button } from './ui/Button'
-import { onS3AutoSyncRun } from '../lib/s3-auto-sync'
+import { onS3AutoSyncRun, onS3AutoSyncStart } from '../lib/s3-auto-sync'
 
 /** Whether this host can sync a vault with S3 (the desktop app). */
 export function s3SyncSupported(): boolean {
@@ -50,6 +50,50 @@ export function s3SyncProgressText(progress: S3SyncProgress | null | undefined):
   const count = (n: number) => n.toLocaleString()
   const verb = progress.stage === 'sending' ? 'Sending' : 'Receiving'
   return `${verb} files: ${count(progress.done)} of ${count(progress.total)}.`
+}
+
+/** A run counts as long once it has gone on this long: Settings then says
+ *  when it started, so a run that never ends is plain to see. */
+export const S3_SYNC_LONG_RUN_MS = 2 * 60_000
+
+/**
+ * The settings' one status line. A run going now, started here or on its own,
+ * comes first, even before it has moved a file: the screen used to show the
+ * last good sync's time while a run was still checking the vault, which read
+ * as if nothing were happening. A failed run's reason comes with the time of
+ * the last sync that worked.
+ */
+export function s3SyncStatusLine(input: {
+  busy: string | null
+  status: Pick<
+    S3SyncStatus,
+    'configured' | 'hasSecretKey' | 'lastSyncedAt' | 'lastError' | 'syncing' | 'progress' | 'syncingSince' | 'device'
+  > | null
+  message: string | null
+  now?: number
+  formatTime?: (at: number) => string
+}): string {
+  const { busy, status, message } = input
+  const formatTime = input.formatTime ?? ((at: number) => new Date(at).toLocaleString())
+  const syncing = busy !== null || status?.syncing === true
+  const progressText = syncing ? s3SyncProgressText(status?.progress) : null
+  if (busy !== null) return progressText ? `${busy} ${progressText}` : busy
+  if (status?.syncing) {
+    const since = status.syncingSince ?? null
+    const now = input.now ?? Date.now()
+    const started = since !== null && now - since >= S3_SYNC_LONG_RUN_MS ? ` Started ${formatTime(since)}.` : ''
+    return `Syncing… ${progressText ?? 'Checking for changes.'}${started}`
+  }
+  if (message) return message
+  if (!status?.configured) return 'Not connected.'
+  const lastSynced = status.lastSyncedAt ? `Last synced ${formatTime(status.lastSyncedAt)}.` : null
+  if (!status.hasSecretKey) {
+    // Automatic sync waits for the key without a run to fail, so say so here.
+    const missing = `The secret access key is missing from this ${status.device ?? 'device'}, so this vault isn’t syncing. Paste it again above and press Save and sync.`
+    return lastSynced ? `${missing} ${lastSynced}` : missing
+  }
+  if (status.lastError) return lastSynced ? `${status.lastError} ${lastSynced}` : status.lastError
+  return lastSynced ?? 'Connected. Not synced yet.'
 }
 
 function notes(count: number): string {
@@ -110,13 +154,22 @@ export function S3SyncSettings({ localVaultName }: { localVaultName: string }): 
 
   // The vault also syncs on its own (lib/s3-auto-sync.ts): show each run's
   // time, error or new conflicts without reopening Settings.
-  useEffect(
-    () =>
-      onS3AutoSyncRun(() => {
-        void refresh(false).catch(() => undefined)
-      }),
-    [refresh]
-  )
+  useEffect(() => {
+    const update = (): void => {
+      void refresh(false).catch(() => undefined)
+    }
+    // Its start too, so the line says it is syncing while it checks the vault.
+    // The host takes a moment to mark the run as going, so look again soon.
+    const stopStart = onS3AutoSyncStart(() => {
+      update()
+      window.setTimeout(update, S3_SYNC_PROGRESS_POLL_MS)
+    })
+    const stopRun = onS3AutoSyncRun(update)
+    return () => {
+      stopStart()
+      stopRun()
+    }
+  }, [refresh])
 
   // While a run is going, here or on its own, show how many files it has
   // moved so far: a large vault's first sync can take a while.
@@ -128,7 +181,6 @@ export function S3SyncSettings({ localVaultName }: { localVaultName: string }): 
     }, S3_SYNC_PROGRESS_POLL_MS)
     return () => window.clearInterval(timer)
   }, [syncing, refresh])
-  const progressText = syncing ? s3SyncProgressText(status?.progress) : null
 
   const run = async (label: string, task: () => Promise<Message>): Promise<void> => {
     if (busy) return
@@ -190,7 +242,6 @@ export function S3SyncSettings({ localVaultName }: { localVaultName: string }): 
   const canSave = !!draft.bucket.trim() && !!draft.accessKeyId.trim() && !!draft.vaultName.trim() &&
     (status?.hasSecretKey || !!secret.trim())
   const device = status?.device ?? 'computer'
-  const lastSynced = status?.lastSyncedAt ? new Date(status.lastSyncedAt).toLocaleString() : null
 
   return (
     <div data-settings-search-id="s3-sync" aria-busy={busy !== null} className="space-y-4 px-5 py-4">
@@ -271,14 +322,7 @@ export function S3SyncSettings({ localVaultName }: { localVaultName: string }): 
 
       <div role="status" aria-live="polite"
         className={`text-xs leading-5 ${message?.tone === 'error' ? 'text-[color:rgb(var(--z-red))]' : 'text-ink-700'}`}>
-        {(busy && progressText ? `${busy} ${progressText}` : busy) ??
-          (progressText ? `Syncing… ${progressText}` : null) ??
-          message?.text ??
-          (status?.lastError
-            ? status.lastError
-            : status?.configured
-              ? lastSynced ? `Last synced ${lastSynced}.` : 'Connected. Not synced yet.'
-              : 'Not connected.')}
+        {s3SyncStatusLine({ busy, status, message: message?.text ?? null })}
       </div>
 
       {status && status.conflicts.length > 0 && (

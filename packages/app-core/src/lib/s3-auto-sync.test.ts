@@ -4,6 +4,7 @@ import type { S3SyncRunResult, S3SyncStatus } from "@zennotes/bridge-contract/s3
 import type { CloudAutoSyncEnvironment } from "./cloud-auto-sync";
 import {
   onS3AutoSyncRun,
+  onS3AutoSyncStart,
   S3_AUTO_SYNC_DEBOUNCE_MS,
   S3_AUTO_SYNC_INTERVAL_MS,
   startS3AutoSync,
@@ -243,6 +244,30 @@ describe("automatic S3 sync", () => {
     expect(host.s3SyncNow).toHaveBeenCalledTimes(2);
     expect(heard).toEqual([null, done]);
     stopListening();
+    runtime.stop();
+  });
+
+  it("tells Settings when a run starts, before it ends", async () => {
+    const host = setup();
+    let finish!: (result: S3SyncRunResult) => void;
+    host.s3SyncNow.mockImplementation(
+      () => new Promise<S3SyncRunResult>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const started: number[] = [];
+    const ended: Array<S3SyncRunResult | null> = [];
+    const stopStart = onS3AutoSyncStart(() => started.push(1));
+    const stopRun = onS3AutoSyncRun((result) => ended.push(result));
+    const runtime = startS3AutoSync(host.bridge, host.environment, quiet);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(started).toHaveLength(1);
+    expect(ended).toHaveLength(0);
+    finish(done);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ended).toEqual([done]);
+    stopStart();
+    stopRun();
     runtime.stop();
   });
 });

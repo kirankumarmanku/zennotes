@@ -186,6 +186,7 @@ export class S3SyncInputError extends Error {
 export class S3SyncHostService {
   private readonly runs = new Map<string, Promise<S3SyncRunResult>>()
   private readonly progress = new Map<string, CloudSyncProgress>()
+  private readonly started = new Map<string, number>()
   private readonly imported = new Map<string, S3SyncLegacyImport>()
   /**
    * Each vault's remote, kept between runs while its bucket settings and key
@@ -243,6 +244,7 @@ export class S3SyncHostService {
       lastError: settings?.lastError ?? null,
       syncing: this.runs.has(vault.key),
       progress: this.runs.has(vault.key) ? (this.progress.get(vault.key) ?? null) : null,
+      syncingSince: this.runs.has(vault.key) ? (this.started.get(vault.key) ?? null) : null,
       conflicts,
       legacyImport: settings?.legacyImport
         ? {
@@ -343,7 +345,12 @@ export class S3SyncHostService {
       // Checked on every run, not only on save: a vault can start syncing
       // another way later, and two syncs on one folder fight over every file.
       const elsewhere = await this.dependencies.syncsElsewhere?.(vault)
-      if (elsewhere) throw new S3SyncInputError(elsewhere)
+      if (elsewhere) {
+        // Settings shows the reason in place of the form; the run's own
+        // record says it too, so an automatic run never fails unseen.
+        await this.recordError(vault, elsewhere)
+        throw new S3SyncInputError(elsewhere)
+      }
       const settings = await this.requireSettings(vault)
       return await this.exclusive(vault.key, () => this.runOnce(vault, settings))
     }
@@ -360,15 +367,21 @@ export class S3SyncHostService {
       .finally(() => {
         this.runs.delete(vault.key)
         this.progress.delete(vault.key)
+        this.started.delete(vault.key)
         this.imported.delete(vault.key)
       })
+    this.started.set(vault.key, this.now())
     this.runs.set(vault.key, running)
     return running
   }
 
   private async runOnce(vault: S3SyncVaultRef, settings: S3SyncVaultSettings): Promise<CloudSyncRunSummary> {
-    const coordinator = await this.coordinator(vault, settings)
     try {
+      // Inside the try: a missing secret key or a vault that cannot be read
+      // fails the run like a bucket error does, so its reason replaces the
+      // last good sync's time in Settings instead of leaving that time up
+      // as if nothing were wrong.
+      const coordinator = await this.coordinator(vault, settings)
       let result = await coordinator.sync()
       // Never let the old app's notes stop a sync: a bucket key that may not
       // read them, or a damaged log, leaves it to try again next run.
@@ -415,7 +428,7 @@ export class S3SyncHostService {
       // had read before it failed.
       this.remotes.delete(vault.key)
       const message = describeS3SyncError(error, settings.bucket)
-      await this.updateSettings(vault, (current) => (current ? { ...current, lastError: message } : null))
+      await this.recordError(vault, message)
       throw new Error(message)
     } finally {
       await this.dependencies.afterChange?.(vault).catch(() => undefined)
@@ -607,6 +620,14 @@ export class S3SyncHostService {
       name: `S3 (${settings.bucket})`,
       onProgress: (progress) => this.progress.set(vault.key, { ...progress })
     })
+  }
+
+  /** Keep a failed run's reason for Settings. Never throws: the run's own
+   *  error is the one to report. */
+  private async recordError(vault: S3SyncVaultRef, message: string): Promise<void> {
+    await this.updateSettings(vault, (current) => (current ? { ...current, lastError: message } : null)).catch(
+      () => undefined
+    )
   }
 
   private async requireSettings(vault: S3SyncVaultRef): Promise<S3SyncVaultSettings> {

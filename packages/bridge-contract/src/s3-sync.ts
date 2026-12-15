@@ -59,6 +59,10 @@ export interface S3SyncStatus {
   legacyImport?: S3SyncLegacyImportStatus | null
   /** While a run moves files: how many of how many, so far. */
   progress?: S3SyncProgress | null
+  /** When the run going now started (ms since the epoch), null when none is.
+   *  A run that has gone on for a long time shows it, rather than the
+   *  last good sync's time alone. */
+  syncingSince?: number | null
 }
 
 /** A running sync's file count: `receiving` from the bucket, `sending` to it. */

@@ -460,6 +460,68 @@ describe('mobile S3 sync', () => {
     assert.equal(bucket.objects.size, 0)
   })
 
+  describe('a run that fails or is still going shows in Settings', () => {
+    it('keeps the reason when the secret key is gone, beside the last good sync', async () => {
+      const phone = device('iPhone', 'phone/vault')
+      phone.vault.fs.put('a.md', 'a\n')
+      await saveMobileS3Sync(phone.vault, input)
+      const before = await getMobileS3SyncStatus(phone.vault)
+      assert.ok(before.lastSyncedAt)
+
+      // The Keychain lost the key: the run fails before it reaches the bucket.
+      phone.host.secrets.values.clear()
+      configureMobileS3Sync({ createStore: () => bucket })
+      await assert.rejects(syncMobileS3Vault(phone.vault), /secret access key is missing/)
+      const after = await getMobileS3SyncStatus(phone.vault)
+      assert.match(after.lastError ?? '', /secret access key is missing from this iPhone/)
+      assert.equal(after.lastSyncedAt, before.lastSyncedAt)
+      assert.equal(after.hasSecretKey, false)
+    })
+
+    it('keeps the reason when the vault cannot be read for the run', async () => {
+      const phone = device('iPhone', 'phone/vault')
+      phone.vault.fs.put('a.md', 'a\n')
+      await saveMobileS3Sync(phone.vault, input)
+      phone.vault.fs.put('b.md', 'b\n')
+      const original = phone.vault.fs.readdirStrict.bind(phone.vault.fs)
+      phone.vault.fs.readdirStrict = async () => {
+        throw new Error('The folder could not be listed.')
+      }
+      await assert.rejects(syncMobileS3Vault(phone.vault))
+      assert.ok((await getMobileS3SyncStatus(phone.vault)).lastError)
+      phone.vault.fs.readdirStrict = original
+      await syncMobileS3Vault(phone.vault)
+      assert.equal((await getMobileS3SyncStatus(phone.vault)).lastError, null)
+    })
+
+    it('says a run is going, and since when, before it has moved a file', async () => {
+      const phone = device('iPhone', 'phone/vault')
+      phone.vault.fs.put('a.md', 'a\n')
+      await saveMobileS3Sync(phone.vault, input)
+      let release!: () => void
+      const held = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const original = phone.vault.fs.readdirStrict.bind(phone.vault.fs)
+      phone.vault.fs.readdirStrict = async (directory) => {
+        await held
+        return original(directory)
+      }
+      const before = Date.now()
+      const running = syncMobileS3Vault(phone.vault)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      const during = await getMobileS3SyncStatus(phone.vault)
+      assert.equal(during.syncing, true)
+      assert.ok((during.syncingSince ?? 0) >= before)
+      release()
+      phone.vault.fs.readdirStrict = original
+      await running
+      const after = await getMobileS3SyncStatus(phone.vault)
+      assert.equal(after.syncing, false)
+      assert.equal(after.syncingSince, null)
+    })
+  })
+
   describe('notes the older Zotly app left in the bucket', () => {
     const NOTE = '0B1C2D3E-4F50-4A6B-8C7D-8E9FA0B1C2D3'
     const DAILY = '1A2B3C4D-5E6F-4A8B-9C0D-1E2F3A4B5C6D'

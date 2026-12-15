@@ -60,6 +60,27 @@ export function onS3AutoSyncRun(listener: RunListener): () => void {
   };
 }
 
+const startListeners = new Set<() => void>();
+
+/** Hear when an automatic run starts, e.g. so Settings says it is syncing
+ *  before the run has moved a file. */
+export function onS3AutoSyncStart(listener: () => void): () => void {
+  startListeners.add(listener);
+  return () => {
+    startListeners.delete(listener);
+  };
+}
+
+function announceStart(): void {
+  for (const listener of [...startListeners]) {
+    try {
+      listener();
+    } catch {
+      // A listener's failure is its own.
+    }
+  }
+}
+
 function announce(result: S3SyncRunResult | null, error: unknown): void {
   for (const listener of [...runListeners]) {
     try {
@@ -89,7 +110,10 @@ export function startS3AutoSync(
     },
     sync: async () => {
       try {
-        const result = await syncNow();
+        const running = syncNow();
+        // The host marks the run as going as soon as it is asked.
+        announceStart();
+        const result = await running;
         announce(result, null);
       } catch (error) {
         announce(null, error);
