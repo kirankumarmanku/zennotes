@@ -1,7 +1,7 @@
 import type { LocalVaultRelocation } from './lib/workspace-relocation'
 import { captureNavigationContext } from './lib/navigation-context'
 import { normalizeHeadingStyles, withHeadingStyle, type HeadingLevel, type HeadingStyleProp } from './lib/heading-styles'
-import { runWorkspaceTransition, workspaceGeneration, workspaceWritesBlocked, isWorkspaceTransitionPending } from './lib/workspace-transition'
+import { runWorkspaceTransition, workspaceGeneration, workspaceWritesBlocked, workspaceWritesBlockedSince, isWorkspaceTransitionPending } from './lib/workspace-transition'
 import { isNoteEditingLocked, lockNoteEditing } from './lib/note-lifecycle-lock'
 import { create } from 'zustand'
 import { rewriteWikilinksForRename } from '@shared/wikilink-rename'
@@ -4954,21 +4954,82 @@ function rewriteRenamingBody(path: string, body: string, folder: NoteFolder): st
 }
 
 /** Body writers outside the editor must settle before a file mutation starts. */
+/** When each folder change and database row action started (Date.now()). */
+const fileOperationStartedAt = new Map<string, number>()
+/**
+ * A file operation that has held the vault this long is taken as stuck: the
+ * host never answered, or it failed in a way that left nothing to wait for.
+ * New notes stay paused until a reload, so the toast offers one instead of
+ * asking to wait.
+ */
+export const STUCK_FILE_OPERATION_MS = 15_000
+
+/**
+ * What keeps new notes from being written right now, or null. `stuck` is
+ * true when waiting will not help: a failed folder change, or an operation
+ * that has held the vault for longer than STUCK_FILE_OPERATION_MS.
+ */
+export function noteWriteBlock(now = Date.now()): { reason: string; stuck: boolean } | null {
+  const vault = useStore.getState().vault
+  if ([...uncertainFolderMutations.values()].some((other) => isSameVault(other, vault)))
+    return { reason: 'a folder change failed part way', stuck: true }
+  const transitionSince = workspaceWritesBlockedSince()
+  if (workspaceWritesBlocked())
+    return {
+      reason: 'the vault is still opening or changing',
+      stuck: transitionSince > 0 && now - transitionSince >= STUCK_FILE_OPERATION_MS
+    }
+  const held = [
+    ...[...folderMutations.keys()].map((prefix) => `folder:${prefix}`),
+    ...[...databaseRowActions.keys()].map((csvPath) => `row:${csvPath}`)
+  ]
+  if (held.length === 0) return null
+  const oldest = Math.min(...held.map((key) => fileOperationStartedAt.get(key) ?? now))
+  return {
+    reason: folderMutations.size > 0 ? 'a file is being renamed or moved' : 'a database row is being changed',
+    stuck: now - oldest >= STUCK_FILE_OPERATION_MS
+  }
+}
+
+/**
+ * Waiting will not clear a stuck operation, and a window reload may not
+ * either: the host is still waiting on the same disk (a vault in a cloud
+ * drive that has not fetched its files, Kiran's on OneDrive), so the reloaded
+ * window waits too and shows no vault. Quitting ends the host's wait; main
+ * still asks about unsaved notes first. A host without a quit reloads.
+ */
+function clearStuckFileOperation(): void {
+  if (window.zen.quitApp) window.zen.quitApp()
+  else window.location.reload()
+}
+
+function reportNoteWriteBlock(block: { reason: string; stuck: boolean }): void {
+  const toasts = useToastStore.getState()
+  if (!block.stuck) {
+    toasts.addToast('Wait for the file operation to finish, or reload the vault if it failed.', 'info')
+    return
+  }
+  console.warn(`[zen] new notes are paused: ${block.reason}`)
+  const label = window.zen.quitApp ? 'Quit' : 'Reload'
+  // One toast is enough; each refused click would otherwise stack another.
+  if (toasts.toasts.some((toast) => toast.action?.label === label && toast.type === 'error')) return
+  toasts.addToast(
+    window.zen.quitApp
+      ? "A file operation hasn't finished, so new notes are paused. If the vault is in a cloud folder, check that it has synced, then quit and reopen."
+      : "A file operation hasn't finished, so new notes are paused. Reload to clear it.",
+    'error',
+    { label, onClick: clearStuckFileOperation }
+  )
+}
+
 function trackNoteWrite<Args extends unknown[], Result>(
   blocked: Result,
   work: (...args: Args) => Promise<Result>
 ): (...args: Args) => Promise<Result> {
   return async (...args) => {
-    if (
-      workspaceWritesBlocked() || folderMutations.size > 0 || databaseRowActions.size > 0 ||
-      [...uncertainFolderMutations.values()].includes(useStore.getState().vault)
-    ) {
-      useToastStore
-        .getState()
-        .addToast(
-          'Wait for the file operation to finish, or reload the vault if it failed.',
-          'info'
-        )
+    const block = noteWriteBlock()
+    if (block) {
+      reportNoteWriteBlock(block)
       return blocked
     }
     const running = work(...args)
@@ -4991,7 +5052,7 @@ const folderReadVersion = (path: string): number =>
 const folderMutationBlocks = (path: string): boolean =>
   [...folderMutations.keys()].some((prefix) => mutationContains(prefix, path)) ||
   [...uncertainFolderMutations].some(
-    ([prefix, vault]) => vault === useStore.getState().vault && mutationContains(prefix, path)
+    ([prefix, vault]) => isSameVault(vault, useStore.getState().vault) && mutationContains(prefix, path)
   )
 
 /**
@@ -5007,7 +5068,7 @@ export type TaskWritten = boolean | void
  * instead of leaving every task in it to raise the same toast.
  */
 export function taskWriteBlock(): { message: string; kind: 'error' | 'info' } | null {
-  if ([...uncertainFolderMutations.values()].includes(useStore.getState().vault)) {
+  if ([...uncertainFolderMutations.values()].some((other) => isSameVault(other, useStore.getState().vault))) {
     return { message: 'Reload the vault before changing tasks after a failed file operation.', kind: 'error' }
   }
   if (workspaceWritesBlocked() || folderMutations.size > 0 || databaseRowActions.size > 0) {
@@ -5247,6 +5308,15 @@ async function trackCommentOperation<T>(
   }
 }
 
+/**
+ * A vault renamed by its settings (a vault.json that another device synced
+ * in, #692) is the same vault: only its display name moved. Work started
+ * before the rename still belongs to it, so it is not dropped as stale.
+ */
+function isSameVault(a: VaultInfo | null, b: VaultInfo | null): boolean {
+  return a === b || (!!a && !!b && a.root === b.root)
+}
+
 function captureFolderActionContext(
   get: () => Store,
   hostIsCurrent?: () => boolean
@@ -5260,7 +5330,7 @@ function captureFolderActionContext(
   return () => {
     try {
       return (
-        get().vault === vault &&
+        isSameVault(get().vault, vault) &&
         window.zen === bridge &&
         JSON.stringify([
           get().vaultSettings.primaryNotesLocation,
@@ -5291,7 +5361,7 @@ async function mutateFolderContents(
   if (
     [...databaseCreations.keys()].some((other) => prefix.startsWith(other) || other.startsWith(prefix)) ||
     folderMutationBlocks(prefix) ||
-    [...uncertainFolderMutations].some(([other, vault]) => vault === get().vault && other.startsWith(prefix)) ||
+    [...uncertainFolderMutations].some(([other, vault]) => isSameVault(vault, get().vault) && other.startsWith(prefix)) ||
     [...folderMutations.keys()].some(
       (other) => prefix.startsWith(other) || other.startsWith(prefix)
     )
@@ -5302,6 +5372,7 @@ async function mutateFolderContents(
     release = resolve
   })
   folderMutations.set(prefix, done)
+  fileOperationStartedAt.set(`folder:${prefix}`, Date.now())
   folderReadVersions.set(prefix, (folderReadVersions.get(prefix) ?? 0) + 1)
   taskIndexRevision += 1
   useStore.setState({ tasksLoading: false })
@@ -5380,6 +5451,7 @@ async function mutateFolderContents(
       }
     } finally {
       folderMutations.delete(prefix)
+      fileOperationStartedAt.delete(`folder:${prefix}`)
       if (canReconcile() && nextPrefix !== null) {
         const targetPrefix = nextPrefix
         for (const path of Object.keys(get().databases)) {
@@ -7445,7 +7517,7 @@ export const useStore = create<Store>((set, get) => {
         ...folderMutations.keys(),
         ...databaseCreations.keys(),
         ...[...uncertainFolderMutations]
-          .filter(([, vault]) => vault === get().vault)
+          .filter(([, vault]) => isSameVault(vault, get().vault))
           .map(([path]) => path)
       ]
       if (busy.some((path) => prefix.startsWith(path) || path.startsWith(prefix)))
@@ -7670,7 +7742,7 @@ export const useStore = create<Store>((set, get) => {
       useToastStore.getState().addToast(ids.length === 1 ? 'That row was already deleted.' : 'Those rows were already deleted.', 'info')
       return
     }
-    if (databaseRowActions.size || folderMutations.size || databaseCreations.size || inFlightNoteWrites.size || inFlightTaskMutations.size || taskMutationQueues.size || [...uncertainFolderMutations.values()].includes(vault)) {
+    if (databaseRowActions.size || folderMutations.size || databaseCreations.size || inFlightNoteWrites.size || inFlightTaskMutations.size || taskMutationQueues.size || [...uncertainFolderMutations.values()].some((other) => isSameVault(other, vault))) {
       useToastStore.getState().addToast('Wait for pending file and task changes before deleting rows.', 'info')
       return
     }
@@ -7697,6 +7769,7 @@ export const useStore = create<Store>((set, get) => {
     let release!: () => void
     const done = new Promise<void>((resolve) => { release = resolve })
     databaseRowActions.set(csvPath, done)
+    fileOperationStartedAt.set(`row:${csvPath}`, Date.now())
     set((s) => ({ databasesDeletingRows: { ...s.databasesDeletingRows, [csvPath]: true } }))
     databaseLoadVersions.set(csvPath, (databaseLoadVersions.get(csvPath) ?? 0) + 1)
     const unlock: Array<() => void> = []
@@ -7764,6 +7837,7 @@ export const useStore = create<Store>((set, get) => {
     } finally {
       for (const restore of unlock) restore()
       databaseRowActions.delete(csvPath)
+      fileOperationStartedAt.delete(`row:${csvPath}`)
       if (isCurrent()) {
         set((s) => ({ databasesDeletingRows: { ...s.databasesDeletingRows, [csvPath]: false } }))
         const kind = databaseWriteKind.get(csvPath)
@@ -8045,7 +8119,7 @@ export const useStore = create<Store>((set, get) => {
     // its own state and scan.
     const dropIfStale = async (): Promise<boolean> => {
       if (isCurrent() && revision === taskIndexRevision) return false
-      if (get().vault === scannedVault && window.zen === scannedBridge) {
+      if (isSameVault(get().vault, scannedVault) && window.zen === scannedBridge) {
         if (isCurrent()) set({ tasksLoading: false })
         else await get().refreshTasks()
       }
@@ -13355,7 +13429,7 @@ export const useStore = create<Store>((set, get) => {
     while (inFlightNoteWrites.size > 0) await Promise.all([...inFlightNoteWrites])
     await Promise.all([...databaseRowActions.values()])
     await Promise.all([...folderMutations.values(), ...databaseCreations.values()])
-    if ([...uncertainFolderMutations.values()].includes(get().vault))
+    if ([...uncertainFolderMutations.values()].some((other) => isSameVault(other, get().vault)))
       throw new Error('FOLDER_STATE_UNCERTAIN: Reload the vault before saving or switching')
     await Promise.all([...new Set([...databaseWriteKind.keys(), ...databaseWriteQueues.keys()])]
       .map((path) => flushDatabaseWrite(path, () => get().databases[path])))

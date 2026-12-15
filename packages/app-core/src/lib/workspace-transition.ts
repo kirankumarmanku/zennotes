@@ -5,10 +5,13 @@ import { lockVaultEditing } from './note-lifecycle-lock'
 let pending = false
 let generation = 0
 let writesBlocked = false
+let writesBlockedSince = 0
 
 export function isWorkspaceTransitionPending(): boolean { return pending }
 export function workspaceGeneration(): number { return generation }
 export function workspaceWritesBlocked(): boolean { return writesBlocked }
+/** When writes were blocked (Date.now()), or 0 while they are not. */
+export function workspaceWritesBlockedSince(): number { return writesBlocked ? writesBlockedSince : 0 }
 
 /** Reserve before the first await, including connection prompts and save drains. */
 export async function runWorkspaceTransition(work: () => Promise<void>, silentIfBusy = false, propagateError = false): Promise<void> {
@@ -29,6 +32,7 @@ export async function runWorkspaceTransition(work: () => Promise<void>, silentIf
     const vault = useStore.getState().vault
     if (vault) unlock = lockVaultEditing(vault)
     writesBlocked = true
+    writesBlockedSince = Date.now()
     await useStore.getState().flushDirtyNotes()
     await work()
   } catch (error) {

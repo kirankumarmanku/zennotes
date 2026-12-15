@@ -3,7 +3,17 @@ import path from 'node:path'
 import type { NoteFolder, NoteMeta } from '@shared/ipc'
 import { parseTaskFile, parseTasksFromBody, type VaultTask } from '@shared/tasks'
 import { isPathExcludedFromTasks, tasksFolderListsForSettings } from '@shared/tasks-excluded-folders'
+import { mapWithConcurrency } from '@zennotes/shared-domain/cloud-publish-uploads'
 import { folderForRelativePath, getVaultSettings, listNotes } from './vault'
+
+/**
+ * Notes read at once by a full task scan. Reading every note in one go queued
+ * thousands of reads ahead of everything else the app asks of the disk (Node
+ * runs file reads on a few shared threads), so a scan of a big vault, or of
+ * one whose files a cloud drive still has to fetch, held up opening the vault,
+ * saving notes and new notes behind it.
+ */
+export const TASK_SCAN_CONCURRENCY = 8
 
 /** Emit a note's file-task (if its frontmatter tags it `#task`) plus every
  *  inline `- [ ]` checkbox in its body. The file-task comes first so it heads
@@ -51,7 +61,7 @@ export async function scanAllTasks(root: string): Promise<VaultTask[]> {
   const metas = (await listNotes(root)).filter(
     (m) => includesFolder(m.folder) && !isPathExcludedFromTasks(m.path, excluded, included)
   )
-  const batches = await Promise.all(metas.map((m) => readOne(root, m)))
+  const batches = await mapWithConcurrency(metas, TASK_SCAN_CONCURRENCY, (m) => readOne(root, m))
   const out: VaultTask[] = []
   for (const b of batches) out.push(...b)
   return out
