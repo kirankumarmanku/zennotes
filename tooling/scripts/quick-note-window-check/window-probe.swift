@@ -113,29 +113,37 @@ case "click", "rightclick":
   usleep(300_000)
   emit(["clicked": true, "right": right] as [String: Any])
 case "key":
+  // The modifier keys go down and up as real keys too, so macOS never thinks
+  // ⌘ is still held for the keys that follow.
   let code = CGKeyCode(args[2])!
-  var flags: CGEventFlags = []
-  if args.contains("cmd") { flags.insert(.maskCommand) }
-  if args.contains("shift") { flags.insert(.maskShift) }
-  let src = CGEventSource(stateID: .hidSystemState)
-  let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true)
-  let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false)
-  down?.flags = flags
-  up?.flags = flags
-  down?.post(tap: .cghidEventTap)
-  usleep(60_000)
-  up?.post(tap: .cghidEventTap)
+  let cmd = args.contains("cmd"), shift = args.contains("shift")
+  let src = CGEventSource(stateID: .privateState)
+  func press(_ key: CGKeyCode, _ down: Bool, _ flags: CGEventFlags) {
+    let e = CGEvent(keyboardEventSource: src, virtualKey: key, keyDown: down)
+    e?.flags = flags
+    e?.post(tap: .cghidEventTap)
+    usleep(40_000)
+  }
+  var held: CGEventFlags = []
+  if cmd { held.insert(.maskCommand); press(55, true, held) }
+  if shift { held.insert(.maskShift); press(56, true, held) }
+  press(code, true, held)
+  press(code, false, held)
+  if shift { held.remove(.maskShift); press(56, false, held) }
+  if cmd { held.remove(.maskCommand); press(55, false, held) }
   usleep(250_000)
-  emit(["key": Int(code), "cmd": args.contains("cmd"), "shift": args.contains("shift")] as [String: Any])
+  emit(["key": Int(code), "cmd": cmd, "shift": shift] as [String: Any])
 case "type":
   let text = args.count > 2 ? args[2] : ""
-  let src = CGEventSource(stateID: .hidSystemState)
+  let src = CGEventSource(stateID: .privateState)
   for ch in text.utf16 {
     var c = ch
     let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true)
+    down?.flags = []
     down?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &c)
     down?.post(tap: .cghidEventTap)
     let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false)
+    up?.flags = []
     up?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &c)
     up?.post(tap: .cghidEventTap)
     usleep(40_000)
@@ -148,7 +156,8 @@ case "front":
 case "menus":
   let pid = pid_t(args[2])!
   let menus = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
-    .filter { ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ((($0[kCGWindowLayer as String] as? Int) ?? 0) >= 100) }
+    // Menus sit at the pop-up menu level (101); the pinned panel sits higher.
+    .filter { ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ((($0[kCGWindowLayer as String] as? Int) ?? 0) == 101) }
     .map { w -> [String: Any] in
       ["layer": w[kCGWindowLayer as String] ?? 0, "bounds": w[kCGWindowBounds as String] ?? [:]]
     }

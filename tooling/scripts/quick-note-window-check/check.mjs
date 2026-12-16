@@ -329,7 +329,19 @@ async function main() {
       probeJson('key', '9', 'cmd') // ⌘V
       await sleep(500)
       note('note after cmd-V', await quick.evaluate(lines))
-      note('menus before right click', probeJson('menus', String(child.pid)))
+      note('overlay open', await quick.evaluate(`!!document.querySelector('[role="dialog"], [data-quick-overlay]')`))
+
+      // Leave again and come back by clicking the header, not the note.
+      run('open', ['-a', 'Finder'])
+      await sleep(1200)
+      note('click back on header', probeJson('click', String(qb.X + 260), String(qb.Y + 18)))
+      await sleep(900)
+      note('focus after clicking header', await quick.evaluate(focusState))
+      probeJson('type', ' now')
+      await sleep(400)
+      note('real typing after clicking header', await quick.evaluate(lines))
+      shot('clicked-header', quickWindow(child.pid).pick?.id)
+
       probeJson('rightclick', String(qb.X + 120), String(qb.Y + 70))
       await sleep(1000)
       const menus = probeJson('menus', String(child.pid))
