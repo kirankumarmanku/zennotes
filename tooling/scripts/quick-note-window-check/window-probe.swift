@@ -5,6 +5,12 @@
 //   window-probe buttons <pid>       whether macOS shows its close, minimize
 //                                    and zoom buttons (needs Accessibility)
 //   window-probe drag x y dx dy      press at (x, y), move by (dx, dy), release
+//   window-probe click x y           a real left click at (x, y)
+//   window-probe rightclick x y      a real right click at (x, y)
+//   window-probe key <code> [cmd] [shift]   a real key press by key code
+//   window-probe type <text>         real typing
+//   window-probe front               the app macOS calls frontmost
+//   window-probe menus <pid>         the pid's menu windows on screen
 import AppKit
 import ApplicationServices
 import Foundation
@@ -94,7 +100,60 @@ case "drag":
   post(.leftMouseUp, x + dx, y + dy)
   usleep(300_000)
   emit(["dragged": true, "trusted": AXIsProcessTrusted()] as [String: Any])
+case "click", "rightclick":
+  let x = Double(args[2])!, y = Double(args[3])!
+  let right = args[1] == "rightclick"
+  let src = CGEventSource(stateID: .hidSystemState)
+  let point = CGPoint(x: x, y: y)
+  CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
+  usleep(150_000)
+  CGEvent(mouseEventSource: src, mouseType: right ? .rightMouseDown : .leftMouseDown, mouseCursorPosition: point, mouseButton: right ? .right : .left)?.post(tap: .cghidEventTap)
+  usleep(80_000)
+  CGEvent(mouseEventSource: src, mouseType: right ? .rightMouseUp : .leftMouseUp, mouseCursorPosition: point, mouseButton: right ? .right : .left)?.post(tap: .cghidEventTap)
+  usleep(300_000)
+  emit(["clicked": true, "right": right] as [String: Any])
+case "key":
+  let code = CGKeyCode(args[2])!
+  var flags: CGEventFlags = []
+  if args.contains("cmd") { flags.insert(.maskCommand) }
+  if args.contains("shift") { flags.insert(.maskShift) }
+  let src = CGEventSource(stateID: .hidSystemState)
+  let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true)
+  let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false)
+  down?.flags = flags
+  up?.flags = flags
+  down?.post(tap: .cghidEventTap)
+  usleep(60_000)
+  up?.post(tap: .cghidEventTap)
+  usleep(250_000)
+  emit(["key": Int(code), "cmd": args.contains("cmd"), "shift": args.contains("shift")] as [String: Any])
+case "type":
+  let text = args.count > 2 ? args[2] : ""
+  let src = CGEventSource(stateID: .hidSystemState)
+  for ch in text.utf16 {
+    var c = ch
+    let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true)
+    down?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &c)
+    down?.post(tap: .cghidEventTap)
+    let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false)
+    up?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &c)
+    up?.post(tap: .cghidEventTap)
+    usleep(40_000)
+  }
+  usleep(250_000)
+  emit(["typed": text] as [String: Any])
+case "front":
+  let app = NSWorkspace.shared.frontmostApplication
+  emit(["name": app?.localizedName ?? "", "pid": Int(app?.processIdentifier ?? 0)] as [String: Any])
+case "menus":
+  let pid = pid_t(args[2])!
+  let menus = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
+    .filter { ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ((($0[kCGWindowLayer as String] as? Int) ?? 0) >= 100) }
+    .map { w -> [String: Any] in
+      ["layer": w[kCGWindowLayer as String] ?? 0, "bounds": w[kCGWindowBounds as String] ?? [:]]
+    }
+  emit(["menus": menus] as [String: Any])
 default:
-  print("usage: window-probe info|buttons <pid> | drag x y dx dy")
+  print("usage: window-probe info|buttons <pid> | drag x y dx dy | click|rightclick x y | key code [cmd] [shift] | type text | front | menus <pid>")
   exit(2)
 }

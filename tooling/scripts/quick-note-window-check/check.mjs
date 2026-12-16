@@ -1,5 +1,6 @@
 // Checks the Quick Note window in the running app on a real Mac (GitHub's,
-// never anyone's own): its Add a task button starts a task, it has no title
+// never anyone's own): coming back to it puts the cursor back, ⌘C, ⌘V and
+// right click work, its Add a task button starts a task, it has no title
 // bar buttons (close, minimize, zoom),
 // it still moves when its header is dragged, Esc closes it and the shortcut
 // path opens it again, and the pin, vault picker and calendar and tasks
@@ -298,6 +299,46 @@ async function main() {
     })
     shot('side-view', quickWindow(child.pid).pick?.id)
 
+    // Leave for another app and come back with a real click, as a person does
+    // with a pinned panel: the cursor should be back in the note, and real
+    // typing, ⌘C, ⌘V and right click should all work (Kiran, 2026-12-16).
+    await quick.send('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {})
+    const focusState = `(() => { const c = document.querySelector('.cm-content'); const cur = document.querySelector('.cm-cursor'); return { pageFocused: document.hasFocus(), editorFocused: document.activeElement === c, cmFocused: !!document.querySelector('.cm-editor.cm-focused'), cursorShown: !!cur && getComputedStyle(cur).display !== 'none' } })()`
+    const lines = `[...document.querySelectorAll('.cm-line')].map((l) => l.textContent).join('\\n')`
+    run('open', ['-a', 'Finder'])
+    await sleep(1200)
+    note('front app after leaving', probeJson('front'))
+    note('focus after leaving', await quick.evaluate(focusState))
+    let qb = quickWindow(child.pid).pick?.bounds
+    if (qb) {
+      note('click back in', probeJson('click', String(qb.X + 160), String(qb.Y + 140)))
+      await sleep(900)
+      note('front app after clicking back', probeJson('front'))
+      note('focus after clicking back', await quick.evaluate(focusState))
+      shot('clicked-back', quickWindow(child.pid).pick?.id)
+      probeJson('key', '0', 'cmd') // ⌘A selects the note
+      probeJson('type', 'Pack the charger')
+      await sleep(400)
+      note('real typing after clicking back', await quick.evaluate(lines))
+      run('sh', ['-c', 'printf before | pbcopy'])
+      probeJson('key', '0', 'cmd') // ⌘A
+      probeJson('key', '8', 'cmd') // ⌘C
+      await sleep(400)
+      note('clipboard after cmd-C', run('pbpaste', []).out)
+      probeJson('key', '124') // right arrow: to the end
+      probeJson('key', '9', 'cmd') // ⌘V
+      await sleep(500)
+      note('note after cmd-V', await quick.evaluate(lines))
+      note('menus before right click', probeJson('menus', String(child.pid)))
+      probeJson('rightclick', String(qb.X + 120), String(qb.Y + 70))
+      await sleep(1000)
+      const menus = probeJson('menus', String(child.pid))
+      note('menus after right click', menus)
+      shot('right-click-whole-screen')
+      if ((menus.menus ?? []).length > 0) probeJson('key', '53') // Escape closes the menu
+      await sleep(500)
+    }
+
     // Unpin, so Esc and focus behave as they do for most people.
     await quick.evaluate(`${pinBtn}.click()`)
     await sleep(600)
@@ -309,10 +350,16 @@ async function main() {
     await sleep(1200)
     note('after Esc', { visibility: await quick.evaluate('document.visibilityState'), onScreen: !!quickWindow(child.pid).pick })
 
-    // And it opens again, still without buttons.
+    // And it opens again, still without buttons, from another app.
+    run('open', ['-a', 'Finder'])
+    await sleep(1000)
     note('reopen', await main.evaluate(`window.zen.toggleQuickCapture().then(() => 'ok')`))
     await sleep(1500)
     note('after reopen', { visibility: await quick.evaluate('document.visibilityState'), onScreen: !!quickWindow(child.pid).pick })
+    note('focus after reopen', await quick.evaluate(focusState))
+    probeJson('type', ' ok')
+    await sleep(400)
+    note('real typing after reopen', await quick.evaluate(lines))
     shot('reopened', quickWindow(child.pid).pick?.id)
     note('window buttons (reopened)', probeJson('buttons', String(child.pid)))
     quick.close()
