@@ -7343,6 +7343,9 @@ async function showQuickCaptureWindow(): Promise<void> {
   if (isMac()) hideQuickCaptureWindowButtons(win);
   win.show();
   win.focus();
+  // The page needs the keyboard too, or the note shows no cursor until it is
+  // clicked (Kiran, 2026-12-16).
+  if (!win.webContents.isFocused()) win.webContents.focus();
 }
 
 /** Where the panel last sat on each display it left, by display id. */
