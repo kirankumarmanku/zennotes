@@ -386,6 +386,11 @@ import {
 import { shouldQuitWithOnlyQuickCaptureLeft } from "./last-window";
 import { quickCaptureBoundsOnDisplay } from "./quick-capture-placement";
 import {
+  quickCaptureContextMenuRows,
+  quickCaptureEditCommand,
+  type ContextMenuAction,
+} from "./quick-capture-edit";
+import {
   applyQuickCaptureOptionsPatch,
   parseQuickCaptureOptionsPatch,
   pinnedOnShow,
@@ -7153,6 +7158,7 @@ async function ensureQuickCaptureWindow(): Promise<BrowserWindow> {
   installNavigationGuards(win);
   installZoomControls(win);
   installFrameEscape(win);
+  installQuickCaptureEditing(win);
   applyZoomFactor(win, currentZoomFactor);
   if (!(await applyChosenQuickCaptureVault(win))) {
     if (sourceWindow && !sourceWindow.isDestroyed()) {
@@ -7168,6 +7174,60 @@ async function ensureQuickCaptureWindow(): Promise<BrowserWindow> {
 
   quickCaptureWindow = win;
   return win;
+}
+
+/** Copy, paste, the right-click menu and the cursor in the Quick capture
+ *  window (Kiran, 2026-12-16). The macOS panel takes the keyboard without
+ *  making the app active, so the Edit menu's ⌘C, ⌘X and ⌘V never fire there,
+ *  and Electron shows no right-click menu of its own. Coming back to the panel
+ *  can also leave the page without keyboard focus, so no cursor blinks. */
+function installQuickCaptureEditing(win: BrowserWindow): void {
+  const wc = win.webContents;
+  if (isMac()) {
+    wc.on("before-input-event", (event, input) => {
+      const command = quickCaptureEditCommand(input);
+      if (!command) return;
+      event.preventDefault();
+      wc[command]();
+    });
+  }
+
+  const run = (action: ContextMenuAction): void => {
+    if (wc.isDestroyed()) return;
+    switch (action.kind) {
+      case "replaceMisspelling":
+        wc.replaceMisspelling(action.word);
+        return;
+      case "learnSpelling":
+        wc.session.addWordToSpellCheckerDictionary(action.word);
+        return;
+      default:
+        wc[action.kind]();
+    }
+  };
+  wc.on("context-menu", (_event, params) => {
+    const rows = quickCaptureContextMenuRows(params);
+    if (rows.length === 0 || win.isDestroyed()) return;
+    const menu = Menu.buildFromTemplate(
+      rows.map((row) =>
+        "separator" in row
+          ? { type: "separator" as const }
+          : {
+              label: row.label,
+              enabled: row.enabled,
+              click: () => run(row.action),
+            },
+      ),
+    );
+    menu.popup({ window: win, x: params.x, y: params.y });
+  });
+
+  // Hand the keyboard back to the page whenever the window comes back, so the
+  // renderer's own focus handler can put the cursor back in the note.
+  win.on("focus", () => {
+    if (win.isDestroyed() || wc.isDestroyed()) return;
+    if (!wc.isFocused()) wc.focus();
+  });
 }
 
 /** Takes away the close, minimize and zoom buttons. macOS can put them back
