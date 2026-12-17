@@ -326,6 +326,11 @@ export const HELP_HOW_TO_GUIDES: HelpCard<HelpText>[] = [
       'Use note search for titles and paths, note outline for headings inside the current note, and vault text search for matching lines across the vault. Those three tools solve different problems, and using the right one makes the app feel much faster.'
   },
   {
+    title: 'Return to searches and layouts',
+    body:
+      'Choose Keep open in Search Text in Vault to work through matches beside the editor. Choose Save to bookmark a query. Open Bookmarks and Layouts from the sidebar or command palette to reopen a search, bookmark a heading or block, or name your current tabs and panes. These entries are local to this vault on this device.'
+  },
+  {
     title: 'Keep supporting notes visible',
     body: [
       { only: 'computer', text: 'Open a note in a floating window when you want it in a separate OS window, or pin', elsewhere: 'Pin' },
@@ -1584,6 +1589,16 @@ export const HELP_VIM_COMMANDS: HelpExCommand<HelpText>[] = [
     command: ':closepanel / :closep',
     summary: 'Close the right panel',
     detail: 'Dismiss whichever right-hand panel is open (connections, outline, comments, calendar, timeline). Also a “Close Right Panel” command in the palette.'
+  },
+  {
+    command: ':notetoolbar',
+    summary: 'Customize the note toolbar',
+    detail: 'Right-click the note header or run Customize Note Toolbar from the command palette. Check the buttons you want to see, or choose Restore defaults. Hidden buttons still work through their commands and shortcuts. ZenNotes saves these choices in config.toml under [appearance] as hidden_note_toolbar_buttons.'
+  },
+  {
+    command: ':toggletables',
+    summary: 'Toggle table rendering in this tab',
+    detail: 'In Live Preview, use the table button next to the view modes or run `:toggletables` to switch between editable grids and Markdown source. The choice lasts until you close this tab or change the table rendering default in Settings. Other tabs keep their own settings.'
   },
   {
     command: ':timeline',

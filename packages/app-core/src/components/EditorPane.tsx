@@ -222,7 +222,7 @@ import { TrashView } from './TrashView'
 import { AssetsView } from './AssetsView'
 import { QuickNotesView } from './QuickNotesView'
 import { MeetingsView } from './MeetingsView'
-import type { MathRenderer } from '@shared/app-config'
+import type { MathRenderer, NoteToolbarButton } from '@shared/app-config'
 import { isTasksTabPath } from '@shared/tasks'
 import { isWorkflowsTabPath } from '@shared/workflows-view'
 import { isAtlasTabPath } from '@shared/atlas-view'
@@ -293,6 +293,7 @@ import {
   HomeIcon,
   ArrowUpRightIcon,
   CalendarIcon,
+  TableIcon,
   TimelineIcon,
   CheckSquareIcon,
   CloseIcon,
@@ -604,19 +605,6 @@ function wysiwygExtensions(
     embedRenderExtension,
     urlPasteMenuExtension
   ]
-}
-
-/** Current live-preview extension set, pulling the gating prefs from the store.
- *  `notePath` selects that note's tag-driven Typst preamble (#486). */
-function currentWysiwygExtensions(notePath: string | null): Extension[] {
-  const s = useStore.getState()
-  return wysiwygExtensions(
-    s.renderTablesInLivePreview,
-    s.mathRenderer,
-    selectTypstPreambleFor(s, notePath),
-    documentDiagramTheme(),
-    s.detectCodeLanguages
-  )
 }
 
 const paperHighlight = HighlightStyle.define([
@@ -1104,7 +1092,38 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
   const harperLintConfig = useStore((s) => s.harperLintConfig)
   const harperVaultState = useStore((s) => s.vaultSettings.harper)
   const showHeadingLevelLabels = useStore((s) => s.showHeadingLevelLabels)
-  const renderTablesInLivePreview = useStore((s) => s.renderTablesInLivePreview)
+  const defaultTableRendering = useStore((s) => s.renderTablesInLivePreview)
+  // Only open tabs in this pane may differ from Settings. Never persist these
+  // overrides to the note, workspace snapshot or portable preferences. (#1170)
+  const [tableOverrides, setTableOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map())
+  const renderTablesInLivePreview =
+    (content && tableOverrides.get(content.path)) ?? defaultTableRendering
+  useLayoutEffect(() => {
+    setTableOverrides((prev) => prev.size ? new Map() : prev)
+  }, [vault?.root, defaultTableRendering])
+  useLayoutEffect(() => {
+    setTableOverrides((prev) => {
+      if (!prev.size) return prev
+      const open = [...prev].filter(([path]) => tabs.includes(path))
+      return open.length === prev.size ? prev : new Map(open)
+    })
+  }, [tabs])
+
+  // The editor mount callback stays stable across toggles. Deferred setup,
+  // theme changes and leaving a review must all restore the same table mode.
+  const tableOverridesRef = useRef(tableOverrides)
+  tableOverridesRef.current = tableOverrides
+  const currentWysiwygExtensions = useCallback((path: string | null): Extension[] => {
+    const state = useStore.getState()
+    const override = path ? tableOverridesRef.current.get(path) : undefined
+    return wysiwygExtensions(
+      override ?? state.renderTablesInLivePreview,
+      state.mathRenderer,
+      selectTypstPreambleFor(state, path),
+      documentDiagramTheme(),
+      state.detectCodeLanguages
+    )
+  }, [])
   const detectCodeLanguages = useStore((s) => s.detectCodeLanguages)
   // Diagrams carry their palette inside the SVG, so a theme switch has to
   // reconfigure this pane and redraw them (#530).
@@ -1370,7 +1389,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
   // document, so a review always ends before the pane shows another note.
   const agentReviewLivePreview = useCallback(
     (): Extension => (useStore.getState().livePreview ? currentWysiwygExtensions(viewPathRef.current) : []),
-    []
+    [currentWysiwygExtensions]
   )
   const agentReview = useAgentEditReview({
     viewRef,
@@ -2431,13 +2450,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
           ),
           livePreviewCompartment.of(
             s0.livePreview && !deferInitialRichMarkdown
-              ? wysiwygExtensions(
-                  s0.renderTablesInLivePreview,
-                  s0.mathRenderer,
-                  selectTypstPreambleFor(s0, initialPath),
-                  documentDiagramTheme(),
-                  s0.detectCodeLanguages
-                )
+              ? currentWysiwygExtensions(initialPath)
               : []
           ),
           lineNumbersCompartment.of(lineNumberExtension(s0.lineNumberMode)),
@@ -2714,6 +2727,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
       }
     },
     [
+      currentWysiwygExtensions,
       openEditorContextMenu,
       paneId,
       rememberCurrentTabScroll,
@@ -3000,7 +3014,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
         restoreNoteFolds(view, recallNoteFolds(noteFoldsKeyFor(nextPath)))
       }, LARGE_DOC_LIVE_PREVIEW_DEFER_MS)
     }
-  }, [content?.body, content?.path, livePreview, pendingJumpLocation?.path])
+  }, [content?.body, content?.path, livePreview, pendingJumpLocation?.path, currentWysiwygExtensions])
 
   useEffect(() => {
     if (!content) return
@@ -3051,10 +3065,10 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
     if (json === harperSeenVaultState()) return
     view.dispatch({ effects: harperRefresh.of() })
   }, [harperEnabled, harperVaultState])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const view = viewRef.current
     const comp = livePreviewCompartmentRef.current
-    if (!view || !comp) return
+    if (!view || !comp || agentReview.session) return
     if (deferredLivePreviewTimerRef.current != null) {
       if (livePreview) {
         clearTimeout(deferredLivePreviewTimerRef.current)
@@ -3088,7 +3102,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
     // `typstPreamble` is in the deps so retagging a note — or editing the
     // preamble note it points at — reconfigures this pane and repaints its
     // formulas with the new definitions. (#486)
-  }, [livePreview, renderTablesInLivePreview, detectCodeLanguages, mathRenderer, typstPreamble, diagramTheme.key])
+  }, [livePreview, renderTablesInLivePreview, detectCodeLanguages, mathRenderer, typstPreamble, diagramTheme.key, currentWysiwygExtensions])
   useEffect(() => {
     const view = viewRef.current
     const comp = markdownCompartmentRef.current
@@ -4282,6 +4296,48 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
     viewRef.current?.focus()
   }, [focusedPanel, isActive, setFocusedPanel, sidePanelFit.tucked])
 
+  const canToggleTables = !!content && livePreview && mode !== 'preview' &&
+    !isExcalidrawPath(content.path) && !agentReview.session
+  const toggleTables = useCallback(() => {
+    const view = viewRef.current
+    if (!canToggleTables || !activeTab || !view || viewPathRef.current !== activeTab) return
+    // A cell commits on focusout. Let it write before removing its widget,
+    // including when the command was triggered from the keyboard.
+    view.focus()
+    setTableOverrides((prev) => {
+      const next = new Map(prev)
+      if (next.has(activeTab)) next.delete(activeTab)
+      else next.set(activeTab, !defaultTableRendering)
+      return next
+    })
+  }, [canToggleTables, activeTab, defaultTableRendering])
+
+  useEffect(() => {
+    if (!isActive || !canToggleTables) return
+    window.addEventListener('zen:toggle-table-rendering', toggleTables)
+    return () => window.removeEventListener('zen:toggle-table-rendering', toggleTables)
+  }, [isActive, canToggleTables, toggleTables])
+
+  const hiddenButtons = useStore((s) => s.hiddenNoteToolbarButtons)
+  const setHiddenButtons = useStore((s) => s.setHiddenNoteToolbarButtons)
+  const noteHeaderRef = useRef<HTMLElement>(null)
+  const [toolbarMenu, setToolbarMenu] = useState<{
+    x: number
+    y: number
+    button?: string
+  } | null>(null)
+
+  useEffect(() => {
+    if (!isActive || zenMode) return
+    const open = (): void => {
+      if (noteHeaderRef.current?.closest('.zn-mobile.zn-phone')) return
+      const rect = noteHeaderRef.current?.getBoundingClientRect()
+      if (rect) setToolbarMenu({ x: rect.right, y: rect.bottom + 4 })
+    }
+    window.addEventListener('zen:customize-note-toolbar', open)
+    return () => window.removeEventListener('zen:customize-note-toolbar', open)
+  }, [isActive, zenMode])
+
   const toolbar = useMemo(() => {
     if (!content) return null
     const folder = content.folder
@@ -4292,110 +4348,152 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
     // A tucked panel is open, but the button brings it forward rather than
     // closing it, so its tooltip has to say so.
     const tucked = sidePanelFit.tucked
+    const panelTitle = (name: (typeof tucked)[number], open: boolean): string =>
+      open && !tucked.includes(name) ? 'Hide ' + name : 'Show ' + name
+    const inTrash = folder === 'trash'
+    const inArchive = folder === 'archive'
+    const actions: Array<{
+      id: NoteToolbarButton
+      label: string
+      title?: string
+      icon: JSX.Element
+      active?: boolean
+      onClick: () => void
+    }> = []
+    if (!isDrawing) {
+      if (canToggleTables) actions.push({
+        id: 'tables', label: 'Table rendering', icon: <TableIcon />,
+        title: renderTablesInLivePreview ? 'Show table source in this tab' : 'Render tables in this tab',
+        active: renderTablesInLivePreview, onClick: toggleTables
+      })
+      actions.push(
+        {
+          id: 'connections', label: 'Connections', icon: <PanelRightIcon />,
+          title: panelTitle('connections', connectionsOpen),
+          active: connectionsOpen, onClick: toggleConnectionsPanel
+        },
+        {
+          id: 'comments', label: 'Comments', icon: <FeedbackIcon />,
+          title: commentsOpen && !tucked.includes('comments')
+            ? 'Hide comments'
+            : 'Show comments' + (openCommentCount > 0 ? ' (' + openCommentCount + ')' : ''),
+          active: commentsOpen, onClick: toggleCommentsPanel
+        },
+        {
+          id: 'outline', label: 'Outline', icon: <ListTreeIcon />,
+          title: panelTitle('outline', outlineOpen),
+          active: outlineOpen, onClick: toggleOutlinePanel
+        }
+      )
+      if (calendarAvailable) actions.push({
+        id: 'calendar', label: 'Calendar', icon: <CalendarIcon />,
+        title: panelTitle('calendar', calendarOpen),
+        active: calendarOpen, onClick: toggleCalendarPanel
+      })
+      actions.push(
+        {
+          id: 'timeline', label: 'Timeline', icon: <TimelineIcon />,
+          title: panelTitle('timeline', timelineOpen),
+          active: timelineOpen, onClick: toggleTimelinePanel
+        },
+        {
+          id: 'export-pdf', label: 'Export as PDF', icon: <FileDownIcon />,
+          title: labelWithShortcut('Export as PDF', getKeymapDisplay(tabNavOverrides, 'global.exportNotePdf')),
+          onClick: () => void exportActiveNotePdf()
+        }
+      )
+    }
+    actions.push(
+      {
+        id: 'archive',
+        label: inTrash ? 'Restore' : inArchive ? 'Unarchive' : folderLabels.archive,
+        icon: inTrash || inArchive ? <ArrowUpRightIcon /> : <ArchiveIcon />,
+        onClick: inTrash ? restoreActive : inArchive ? unarchiveActive : archiveActive
+      },
+      {
+        id: 'trash', icon: <TrashIcon />,
+        label: inTrash ? 'Delete permanently' : 'Move to ' + folderLabels.trash.toLowerCase(),
+        onClick: inTrash ? deleteActivePermanently : trashActive
+      }
+    )
+
+    const modes = isDrawing ? [] : MODE_OPTIONS.filter(({ mode }) => !hiddenButtons.includes(mode))
+    const visible = actions.filter(({ id }) => !hiddenButtons.includes(id))
+    const divider = visible.findIndex(({ id }) => id !== 'tables')
+    const menuItems: ContextMenuItem[] = []
+    let initialIndex = 0
+    if (toolbarMenu) {
+      const add = (id: NoteToolbarButton, label: string, icon?: JSX.Element): void => {
+        if (toolbarMenu.button === id) initialIndex = menuItems.length
+        const hidden = hiddenButtons.includes(id)
+        menuItems.push({
+          label, icon, checked: !hidden,
+          onSelect: () => setHiddenButtons(
+            hidden ? hiddenButtons.filter((button) => button !== id) : [...hiddenButtons, id]
+          )
+        })
+      }
+      if (!isDrawing) {
+        for (const option of MODE_OPTIONS) add(option.mode, option.label)
+        menuItems.push({ kind: 'separator' })
+      }
+      for (const action of actions) add(action.id, action.label, action.icon)
+      menuItems.push(
+        { kind: 'separator' },
+        { label: 'Restore defaults', disabled: !hiddenButtons.length, onSelect: () => setHiddenButtons([]) }
+      )
+    }
     return (
-      <div className="flex items-center gap-1 text-ink-500">
-        {!isDrawing && (
-          <>
-            <ToggleGroup mode={mode} onChange={applyPaneMode} />
-            <div className="mx-2 h-4 w-px bg-paper-300" />
-            <IconBtn
-              title={
-                connectionsOpen && !tucked.includes('connections')
-                  ? 'Hide connections'
-                  : 'Show connections'
-              }
-              active={connectionsOpen}
-              onClick={toggleConnectionsPanel}
-            >
-              <PanelRightIcon />
-            </IconBtn>
-            <IconBtn
-              title={
-                commentsOpen && !tucked.includes('comments')
-                  ? 'Hide comments'
-                  : `Show comments${openCommentCount > 0 ? ` (${openCommentCount})` : ''}`
-              }
-              active={commentsOpen}
-              onClick={toggleCommentsPanel}
-            >
-              <FeedbackIcon />
-            </IconBtn>
-            <IconBtn
-              title={outlineOpen && !tucked.includes('outline') ? 'Hide outline' : 'Show outline'}
-              active={outlineOpen}
-              onClick={toggleOutlinePanel}
-            >
-              <ListTreeIcon />
-            </IconBtn>
-            {calendarAvailable && (
-              <IconBtn
-                title={
-                  calendarOpen && !tucked.includes('calendar') ? 'Hide calendar' : 'Show calendar'
-                }
-                active={calendarOpen}
-                onClick={toggleCalendarPanel}
-              >
-                <CalendarIcon />
-              </IconBtn>
-            )}
-            <IconBtn
-              title={
-                timelineOpen && !tucked.includes('timeline') ? 'Hide timeline' : 'Show timeline'
-              }
-              active={timelineOpen}
-              onClick={toggleTimelinePanel}
-            >
-              <TimelineIcon />
-            </IconBtn>
-            <IconBtn
-              title={labelWithShortcut(
-                'Export as PDF',
-                getKeymapDisplay(tabNavOverrides, 'global.exportNotePdf')
+      <>
+        <div
+          data-note-toolbar
+          className="no-drag flex h-7 min-w-7 shrink-0 items-center gap-1 text-ink-500"
+        >
+          {modes.length > 0 && <ToggleGroup options={modes} mode={mode} onChange={applyPaneMode} />}
+          {visible.map((action, index) => (
+            <Fragment key={action.id}>
+              {index === divider && (modes.length > 0 || index > 0) && (
+                <div className="mx-2 h-4 w-px bg-paper-300" />
               )}
-              onClick={() => void exportActiveNotePdf()}
-            >
-              <FileDownIcon />
-            </IconBtn>
-          </>
+              <IconBtn
+                toolbarButton={action.id}
+                hideTooltip={!!toolbarMenu}
+                title={action.title ?? action.label}
+                active={action.active}
+                onClick={action.onClick}
+                tooltipAlign={index === visible.length - 1 ? 'right' : 'center'}
+              >
+                {action.icon}
+              </IconBtn>
+            </Fragment>
+          ))}
+        </div>
+        {toolbarMenu && (
+          <ContextMenu
+            multiple
+            title="Customize note toolbar"
+            x={toolbarMenu.x}
+            y={toolbarMenu.y}
+            initialIndex={initialIndex}
+            items={menuItems}
+            onClose={() => setToolbarMenu(null)}
+          />
         )}
-        {folder === 'trash' ? (
-          <IconBtn title="Restore" onClick={() => void restoreActive()}>
-            <ArrowUpRightIcon />
-          </IconBtn>
-        ) : folder === 'archive' ? (
-          <IconBtn title="Unarchive" onClick={() => void unarchiveActive()}>
-            <ArrowUpRightIcon />
-          </IconBtn>
-        ) : (
-          <IconBtn title={folderLabels.archive} onClick={() => void archiveActive()}>
-            <ArchiveIcon />
-          </IconBtn>
-        )}
-        {folder === 'trash' ? (
-          // A trashed note cannot be trashed again; here the bin icon means the
-          // only thing left that it can mean (#712).
-          <IconBtn
-            title="Delete permanently"
-            onClick={() => void deleteActivePermanently()}
-            tooltipAlign="right"
-          >
-            <TrashIcon />
-          </IconBtn>
-        ) : (
-          <IconBtn
-            title={`Move to ${folderLabels.trash.toLowerCase()}`}
-            onClick={() => void trashActive()}
-            tooltipAlign="right"
-          >
-            <TrashIcon />
-          </IconBtn>
-        )}
-      </div>
+      </>
     )
   }, [
     content,
     mode,
+    hiddenButtons,
+    setHiddenButtons,
+    toolbarMenu,
+    folderLabels.archive,
+    folderLabels.trash,
+    tabNavOverrides,
     applyPaneMode,
+    canToggleTables,
+    renderTablesInLivePreview,
+    toggleTables,
     connectionsOpen,
     toggleConnectionsPanel,
     commentsOpen,
@@ -4882,6 +4980,20 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
       )}
       {content && !zenMode && (
         <header
+          ref={noteHeaderRef}
+          onContextMenu={(e) => {
+            // Phone layouts replace this toolbar with a native action sheet.
+            if (e.currentTarget.closest('.zn-mobile.zn-phone')) return
+            const target = e.target as HTMLElement
+            if (e.defaultPrevented || target.closest('input, textarea, [contenteditable="true"]')) return
+            e.preventDefault()
+            e.stopPropagation()
+            setToolbarMenu({
+              x: e.clientX,
+              y: e.currentTarget.getBoundingClientRect().bottom + 4,
+              button: target.closest<HTMLElement>('[data-toolbar-button]')?.dataset.toolbarButton
+            })
+          }}
           className={`glass-header flex h-12 shrink-0 items-center justify-between gap-3 px-4${
             dragsWindow && !hasTabs ? ' drag-region' : ''
           }`}
@@ -5696,6 +5808,8 @@ function loadNoteUndoFile(
 }
 
 function IconBtn({
+  toolbarButton,
+  hideTooltip,
   children,
   onClick,
   title,
@@ -5703,6 +5817,8 @@ function IconBtn({
   disabled = false,
   tooltipAlign = 'center'
 }: {
+  toolbarButton?: NoteToolbarButton
+  hideTooltip?: boolean
   children: JSX.Element
   onClick: () => void
   title: string
@@ -5720,6 +5836,7 @@ function IconBtn({
       disabled={disabled}
       aria-label={title}
       aria-pressed={active}
+      data-toolbar-button={toolbarButton}
       className={[
         'group relative flex h-7 w-7 items-center justify-center rounded-md',
         disabled
@@ -5732,7 +5849,8 @@ function IconBtn({
       <span className="pointer-events-none">{children}</span>
       <span
         className={[
-          'pointer-events-none absolute top-full z-30 mt-1.5 hidden whitespace-nowrap rounded-md border border-paper-300 bg-paper-50 px-2 py-1 text-xs font-medium text-ink-800 shadow-panel group-hover:block group-focus-visible:block',
+          'pointer-events-none absolute top-full z-30 mt-1.5 hidden whitespace-nowrap rounded-md border border-paper-300 bg-paper-50 px-2 py-1 text-xs font-medium text-ink-800 shadow-panel',
+          hideTooltip ? '' : 'group-hover:block group-focus-visible:block',
           tooltipAlign === 'left'
             ? 'left-0'
             : tooltipAlign === 'right'
@@ -5747,16 +5865,18 @@ function IconBtn({
 }
 
 function ToggleGroup({
+  options,
   mode,
   onChange
 }: {
+  options: typeof MODE_OPTIONS
   mode: PaneMode
   onChange: (m: PaneMode) => void
 }): JSX.Element {
   const keymapOverrides = useStore((s) => s.keymapOverrides)
   return (
     <div className="flex items-center gap-1 rounded-md bg-paper-200/70 p-0.5 text-xs">
-      {MODE_OPTIONS.map((option) => {
+      {options.map((option) => {
         const label = labelWithShortcut(
           option.tooltipLabel,
           getKeymapDisplay(keymapOverrides, option.keymapId)
@@ -5764,6 +5884,7 @@ function ToggleGroup({
         return (
           <button
             key={option.mode}
+            data-toolbar-button={option.mode}
             onClick={() => onChange(option.mode)}
             title={label}
             aria-label={label}

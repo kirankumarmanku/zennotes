@@ -44,6 +44,7 @@ describe('ConnectionsPanel: following a connection hands the keyboard to the edi
   let createAndOpen: ReturnType<typeof vi.fn>
 
   beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
     originalState = useStore.getState()
     host = document.createElement('div')
     document.body.append(host)
@@ -65,6 +66,7 @@ describe('ConnectionsPanel: following a connection hands the keyboard to the edi
 
   afterEach(() => {
     act(() => root.unmount())
+    vi.useRealTimers()
     host.remove()
     useStore.setState(originalState, true)
   })
@@ -72,6 +74,32 @@ describe('ConnectionsPanel: following a connection hands the keyboard to the edi
   const rowsFor = (path: string): HTMLButtonElement[] => [
     ...host.querySelectorAll<HTMLButtonElement>(`[data-connections-type="note"][data-connections-path="${path}"]`)
   ]
+
+  it('shows indexed Markdown backlinks immediately and reuses unchanged mention text', async () => {
+    const target = { ...meta('Alpha'), aliases: ['Nickname'], markdownHrefs: [] }
+    const source = { ...meta('Travel'), markdownHrefs: ['Alpha.md'] }
+    const read = vi.fn(async () => {
+      // Exercise the yield after a batch takes more than the 8 ms budget.
+      vi.advanceTimersByTime(10)
+      return { ...source, body: 'Nickname' }
+    })
+    Object.assign(window.zen, { readNote: read })
+    act(() => {
+      useStore.setState({ notes: [target, source] })
+      root.render(createElement(ConnectionsPanel, { note: { ...target, body: '' } }))
+    })
+    expect(rowsFor(source.path)).toHaveLength(1)
+    expect(host.textContent).toContain('… mentioned')
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(host.textContent).toContain('1 mentioned')
+    await act(async () => useStore.setState({ notes: [target, { ...source, markdownHrefs: [] }] }))
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(host.textContent).toContain('0 in')
+    await act(async () => useStore.setState({ notes: [target, { ...source, updatedAt: 1 }] }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(host.textContent).toContain('1 mentioned')
+  })
 
   it('from a link out of the note', async () => {
     await act(async () => rowsFor('inbox/Beta.md')[0]!.click())
@@ -113,6 +141,7 @@ describe('ConnectionsPanel: a row where nothing can hover', () => {
   let originalState: ReturnType<typeof useStore.getState>
 
   beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
     originalState = useStore.getState()
     host = document.createElement('div')
     document.body.append(host)
@@ -140,6 +169,7 @@ describe('ConnectionsPanel: a row where nothing can hover', () => {
 
   afterEach(() => {
     act(() => root.unmount())
+    vi.useRealTimers()
     host.remove()
     useStore.setState(originalState, true)
   })

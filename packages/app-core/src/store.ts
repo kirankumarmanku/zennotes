@@ -174,6 +174,8 @@ import { normalizeCommandKeymaps, type CommandKeymaps } from './lib/command-keym
 import {
   PORTABLE_PREF_KEYS,
   normalizePdfExportFontSize,
+  normalizeHiddenNoteToolbarButtons,
+  type NoteToolbarButton,
   pickPortablePrefs,
   defaultTimeFormat,
   type AppConfigPortable,
@@ -806,6 +808,7 @@ interface Prefs {
   /** Show the bar along the bottom of the workspace (Cloud sync status and the
    *  note's stats). Off, it still shows while Cloud needs the user. */
   showStatusBar: boolean
+  hiddenNoteToolbarButtons: NoteToolbarButton[]
   /** Show disclosure arrows for collapsible sidebar folders and sections. */
   showSidebarChevrons: boolean
   /** Keys of collapsed folders in the sidebar tree. */
@@ -1461,6 +1464,7 @@ export const DEFAULT_PREFS: Prefs = {
   darkSidebar: true,
   showWindowTitleBar: true,
   showStatusBar: true,
+  hiddenNoteToolbarButtons: [],
   showSidebarChevrons: true,
   collapsedFolders: [],
   pinnedRefPath: null,
@@ -1771,6 +1775,7 @@ function normalizePrefs(p: Partial<Prefs>): Prefs {
       typeof p.showWindowTitleBar === 'boolean'
         ? p.showWindowTitleBar
         : DEFAULT_PREFS.showWindowTitleBar,
+    hiddenNoteToolbarButtons: normalizeHiddenNoteToolbarButtons(p.hiddenNoteToolbarButtons),
     showStatusBar:
       typeof p.showStatusBar === 'boolean' ? p.showStatusBar : DEFAULT_PREFS.showStatusBar,
     darkSidebar:
@@ -2996,6 +3001,7 @@ function collectPrefs(s: {
   darkSidebar: boolean
   showWindowTitleBar: boolean
   showStatusBar: boolean
+  hiddenNoteToolbarButtons: NoteToolbarButton[]
   showSidebarChevrons: boolean
   collapsedFolders: string[]
   pinnedRefPath: string | null
@@ -3132,6 +3138,7 @@ function collectPrefs(s: {
     darkSidebar: s.darkSidebar,
     showWindowTitleBar: s.showWindowTitleBar,
     showStatusBar: s.showStatusBar,
+    hiddenNoteToolbarButtons: s.hiddenNoteToolbarButtons,
     showSidebarChevrons: s.showSidebarChevrons,
     collapsedFolders: s.collapsedFolders,
     pinnedRefPath: s.pinnedRefPath,
@@ -3198,7 +3205,10 @@ export type View =
     }
   | { kind: 'assets' }
 
-interface WorkspaceSnapshot {
+export interface WorkspaceSnapshot {
+  sidebarWidth?: number
+  noteListWidth?: number
+  panelWidths?: PanelWidths
   paneLayout: PaneLayout
   activePaneId: string
   view: View
@@ -3626,6 +3636,9 @@ interface Store {
   loadingNote: boolean
   searchOpen: boolean
   vaultTextSearchOpen: boolean
+  vaultTextSearchDocked: boolean
+  vaultTextSearchSeed: string
+  savedPlacesOpen: boolean
   commandPaletteOpen: boolean
   commandPaletteInitialMode: CommandPaletteInitialMode
   bufferPaletteOpen: boolean
@@ -3792,6 +3805,7 @@ interface Store {
   darkSidebar: boolean
   showWindowTitleBar: boolean
   showStatusBar: boolean
+  hiddenNoteToolbarButtons: NoteToolbarButton[]
   showSidebarChevrons: boolean
   /** Manual (drag-to-reorder) note order for `noteSortOrder: 'manual'`, keyed
    *  by parent directory → ordered note paths. Persisted per vault (#224). */
@@ -4394,7 +4408,8 @@ interface Store {
   copyActiveNoteAsMarkdown: () => Promise<void>
   copyActiveNoteAsHtml: () => Promise<void>
   setSearchOpen: (open: boolean) => void
-  setVaultTextSearchOpen: (open: boolean) => void
+  setVaultTextSearchOpen: (open: boolean, seed?: string) => void
+  setVaultTextSearchDocked: (docked: boolean) => void
   setCommandPaletteOpen: (open: boolean, mode?: CommandPaletteInitialMode) => void
   setBufferPaletteOpen: (open: boolean) => void
   setOutlinePaletteOpen: (open: boolean) => void
@@ -4418,6 +4433,7 @@ interface Store {
    *  `parseCommandBinding`, "" to unbind it, null to clear the entry. */
   setCommandKeymapBinding: (id: string, binding: string | null) => void
   /** Reset every action to its default and take every command's key away. */
+  applyKeymaps: (overrides: KeymapOverrides, commands: CommandKeymaps) => void
   resetAllKeymaps: () => void
   setWhichKeyHints: (on: boolean) => void
   setWhichKeyHintMode: (mode: WhichKeyHintMode) => void
@@ -4527,6 +4543,7 @@ interface Store {
   setDarkSidebar: (on: boolean) => void
   setShowWindowTitleBar: (on: boolean) => void
   setShowStatusBar: (on: boolean) => void
+  setHiddenNoteToolbarButtons: (buttons: NoteToolbarButton[]) => void
   setShowSidebarChevrons: (on: boolean) => void
   toggleCollapseFolder: (key: string) => void
   setCollapsedFolders: (keys: string[]) => void
@@ -4805,6 +4822,8 @@ interface Store {
   deleteRemoteWorkspaceProfile: (id: string) => Promise<void>
   refreshRemoteWorkspaceProfiles: () => Promise<RemoteWorkspaceProfile[]>
   refreshLocalVaults: () => Promise<LocalVaultEntry[]>
+  captureLayout: () => WorkspaceSnapshot
+  restoreNamedLayout: (snapshot: WorkspaceSnapshot) => Promise<void>
   persistWorkspace: () => void
   flushDirtyNotes: () => Promise<void>
   refreshWorkspaceContext: () => Promise<RemoteWorkspaceInfo | null>
@@ -6495,17 +6514,17 @@ export const useStore = create<Store>((set, get) => {
     }, 2000)
   }
 
-  const restoreWorkspaceForVault = async (vault: VaultInfo): Promise<void> => {
+  const restoreWorkspaceForVault = async (vault: VaultInfo, named?: WorkspaceSnapshot): Promise<void> => {
     const startedAt = performance.now()
     // Overlay this vault's per-vault view overrides onto the live prefs — only
     // in per-vault scope; in 'global' scope the global prefs win. (#292)
-    if (get().viewSettingsScope === 'vault') {
+    if (!named && get().viewSettingsScope === 'vault') {
       const viewOverlay = viewPrefsFromVault(get().vaultSettings)
       if (Object.keys(viewOverlay).length > 0) set(viewOverlay)
     }
     // Prefer the synced .zennotes/workspace.json when it's newer than the local
     // cache, so opening a vault on another machine restores its workspace. (#292)
-    const rawSnapshot = await loadBestWorkspaceSnapshot(vault.root)
+    const rawSnapshot = named ?? await loadBestWorkspaceSnapshot(vault.root)
     if (!rawSnapshot || typeof rawSnapshot !== 'object') {
       set({
         collapsedFolders: computeStartupCollapsedFolders(
@@ -6522,6 +6541,12 @@ export const useStore = create<Store>((set, get) => {
 
     const snapshot = rawSnapshot as Partial<WorkspaceSnapshot>
     let layout = sanitizeWorkspaceLayout(snapshot.paneLayout)
+    if (named) {
+      const paths = new Set(get().notes.map((note) => note.path))
+      layout = rewritePathsInTree(layout, (path) =>
+        paths.has(path) || isWorkspaceVirtualTabPath(path) ? path : null
+      )
+    }
     // A workspace saved while Workflows was on (or synced from a machine where
     // it still is) must not resurrect the canvas for someone who turned the
     // feature off.
@@ -6588,7 +6613,16 @@ export const useStore = create<Store>((set, get) => {
         snapshot.panePanels,
         new Set(allLeaves(ensured.layout).map((leaf) => leaf.id))
       ),
-      collapsedFolders,
+      collapsedFolders: named ? get().collapsedFolders : collapsedFolders,
+      ...(named && {
+        zenMode: false,
+        zenRestoreState: null,
+        sidebarWidth: typeof named.sidebarWidth === 'number'
+          ? Math.min(520, Math.max(160, named.sidebarWidth)) : get().sidebarWidth,
+        noteListWidth: typeof named.noteListWidth === 'number'
+          ? Math.min(560, Math.max(200, named.noteListWidth)) : get().noteListWidth,
+        panelWidths: normalizePanelWidths(named.panelWidths)
+      }),
       workspaceRestored: true,
       ...active
     })
@@ -6939,6 +6973,9 @@ export const useStore = create<Store>((set, get) => {
   loadingNote: false,
   searchOpen: false,
   vaultTextSearchOpen: false,
+  vaultTextSearchDocked: false,
+  vaultTextSearchSeed: '',
+  savedPlacesOpen: false,
   commandPaletteOpen: false,
   commandPaletteInitialMode: 'main',
   bufferPaletteOpen: false,
@@ -7048,6 +7085,7 @@ export const useStore = create<Store>((set, get) => {
   darkSidebar: loadPrefs().darkSidebar,
   showWindowTitleBar: loadPrefs().showWindowTitleBar,
   showStatusBar: loadPrefs().showStatusBar,
+  hiddenNoteToolbarButtons: loadPrefs().hiddenNoteToolbarButtons,
   showSidebarChevrons: loadPrefs().showSidebarChevrons,
   collapsedFolders: DEFAULT_PREFS.collapsedFolders,
   pinnedRefPath: loadPrefs().pinnedRefPath,
@@ -10539,11 +10577,15 @@ export const useStore = create<Store>((set, get) => {
       vaultTextSearchOpen: open ? false : get().vaultTextSearchOpen,
       query: open ? get().query : ''
     }),
-  setVaultTextSearchOpen: (open) =>
+  setVaultTextSearchOpen: (open, seed = '') =>
     set({
       vaultTextSearchOpen: open,
-      searchOpen: open ? false : get().searchOpen
+      ...(open ? { vaultTextSearchDocked: false, vaultTextSearchSeed: seed, searchOpen: false } : {})
     }),
+  setVaultTextSearchDocked: (docked) => set({
+    vaultTextSearchOpen: false,
+    vaultTextSearchDocked: docked
+  }),
   setCommandPaletteOpen: (open, mode = 'main') =>
     set({
       commandPaletteOpen: open,
@@ -10642,6 +10684,10 @@ export const useStore = create<Store>((set, get) => {
       else next[id] = binding
       return { commandKeymaps: next }
     })
+    savePrefs(collectPrefs(get()))
+  },
+  applyKeymaps: (keymapOverrides, commandKeymaps) => {
+    set({ keymapOverrides, commandKeymaps })
     savePrefs(collectPrefs(get()))
   },
   resetAllKeymaps: () => {
@@ -11135,6 +11181,10 @@ export const useStore = create<Store>((set, get) => {
   },
   setShowWindowTitleBar: (on) => {
     set({ showWindowTitleBar: on })
+    savePrefs(collectPrefs(get()))
+  },
+  setHiddenNoteToolbarButtons: (buttons) => {
+    set({ hiddenNoteToolbarButtons: normalizeHiddenNoteToolbarButtons(buttons) })
     savePrefs(collectPrefs(get()))
   },
   setShowStatusBar: (on) => {
@@ -13400,16 +13450,15 @@ export const useStore = create<Store>((set, get) => {
     }
   }),
 
-  persistWorkspace: () => {
+  captureLayout: () => {
     const state = get()
-    if (!state.vault || !state.workspaceRestored) return
     const sidebarOpen = state.zenMode
       ? state.zenRestoreState?.sidebarOpen ?? state.sidebarOpen
       : state.sidebarOpen
     const noteListOpen = state.zenMode
       ? state.zenRestoreState?.noteListOpen ?? state.noteListOpen
       : state.noteListOpen
-    saveWorkspaceSnapshot(state.vault.root, {
+    return {
       paneLayout: state.paneLayout,
       activePaneId: state.activePaneId,
       view: state.view,
@@ -13420,7 +13469,22 @@ export const useStore = create<Store>((set, get) => {
         state.panePanels,
         new Set(allLeaves(state.paneLayout).map((leaf) => leaf.id))
       )
-    })
+    }
+  },
+
+  // Use the same edit lock and save drain as a vault switch before replacing
+  // open tabs and their buffers. Only the active tabs need reading up front.
+  restoreNamedLayout: (snapshot) => runWorkspaceTransition(async () => {
+    const state = get()
+    if (!state.vault || !state.workspaceRestored) return
+    await restoreWorkspaceForVault(state.vault, snapshot)
+    get().persistWorkspace()
+  }),
+
+  persistWorkspace: () => {
+    const state = get()
+    if (!state.vault || !state.workspaceRestored) return
+    saveWorkspaceSnapshot(state.vault.root, state.captureLayout())
   },
 
   flushDirtyNotes: async () => {
