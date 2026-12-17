@@ -9,9 +9,11 @@ name: Zotly Quick Note window check
 
 on:
   workflow_dispatch:
+  # Kiran (2026-12-17): builds and checks run only from main, or by hand
+  # from the Actions tab.
   push:
     branches:
-      - "claude/quick-note-check*"
+      - main
 
 permissions:
   contents: read

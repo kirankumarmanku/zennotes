@@ -8,9 +8,11 @@ name: Zotly Quick capture shortcut check
 
 on:
   workflow_dispatch:
+  # Kiran (2026-12-17): builds and checks run only from main, or by hand
+  # from the Actions tab.
   push:
     branches:
-      - "claude/hotkey-check*"
+      - main
 
 permissions:
   contents: read
