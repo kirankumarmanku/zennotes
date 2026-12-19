@@ -54,7 +54,7 @@ function meeting(key: string, start: string, end: string, extra: Partial<Calenda
 const local = (m: number, d: number, h = 0, min = 0): string => new Date(2026, m - 1, d, h, min).toISOString()
 
 describe('quickPanelTasks', () => {
-  it('lists only open tasks with a due date of their own, by group and day', () => {
+  it('lists open tasks with a day, by group and day', () => {
     const groups = quickPanelTasks(
       [
         task('later', { due: '2026-12-14' }),
@@ -72,7 +72,7 @@ describe('quickPanelTasks', () => {
     )
     expect(groups.map((g) => [g.id, g.tasks.map((t) => t.task.id)])).toEqual([
       ['overdue', ['late']],
-      ['today', ['now']],
+      ['today', ['now', 'daily']],
       ['upcoming', ['soon', 'later']]
     ])
   })

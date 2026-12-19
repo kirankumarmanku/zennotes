@@ -226,30 +226,44 @@ describe('HomeView: Tasks leaves empty tasks out (#1026)', () => {
     expect(section().textContent).not.toContain('Coming up')
   })
 
-  it("leaves out a task that only sits in today's daily note, and lists one with its own due date there", () => {
+  it("dates a daily note's and a Quick Note's undated tasks, and leaves other undated tasks out (Kiran, 2026-12-19)", () => {
     const now = new Date()
     const todayIso = isoOffset(0)
+    const oldIso = isoOffset(-5)
     const dailyPath = `inbox/Daily Notes/${todayIso}.md`
+    const oldDailyPath = `inbox/Daily Notes/${oldIso}.md`
+    const quickPath = 'quick/Buy milk.md'
     useStore.setState({
       hideEmptyTasks: true,
-      notes: [{ ...note(todayIso, now.getTime()), path: dailyPath, folder: 'inbox' }],
+      notes: [
+        { ...note(todayIso, now.getTime()), path: dailyPath, folder: 'inbox' },
+        { ...note(oldIso, now.getTime()), path: oldDailyPath, folder: 'inbox' },
+        { ...note('Buy milk', now.getTime()), path: quickPath, folder: 'quick', createdAt: now.getTime() }
+      ],
       vaultSettings: {
         ...useStore.getState().vaultSettings,
-        dailyNotes: { ...useStore.getState().vaultSettings.dailyNotes, enabled: true }
+        // Home dates daily notes' tasks even with the Tasks views' switch off.
+        dailyNotes: { ...useStore.getState().vaultSettings.dailyNotes, enabled: true, tasksDueOnNoteDate: false }
       },
       vaultTasks: [
         { ...task('day', 'Call Sam'), sourcePath: dailyPath, noteTitle: todayIso },
-        { ...task('day-due', 'Pay the plumber', todayIso), sourcePath: dailyPath, noteTitle: todayIso },
-        { ...task('inferred', 'Water the plants', todayIso), dueInferred: true },
+        { ...task('old-day', 'Return the library book'), sourcePath: oldDailyPath, noteTitle: oldIso },
+        { ...task('quick', 'Buy milk'), sourcePath: quickPath, noteTitle: 'Buy milk', noteFolder: 'quick' },
+        { ...task('day-due', 'Pay the plumber', isoOffset(2)), sourcePath: dailyPath, noteTitle: todayIso },
         task('other', 'Fix the bike')
       ]
     })
     act(() => root.render(createElement(HomeView, { sidebarOpen: true, onShowSidebar: () => {} })))
-    expect(rows()).toHaveLength(1)
-    expect(rows()[0]).toContain('Pay the plumber')
-    expect(section().textContent).not.toContain('Call Sam')
-    expect(section().textContent).not.toContain('Water the plants')
-    expect(section().textContent).not.toContain('Fix the bike')
+    const text = rows().join(' ')
+    expect(rows()).toHaveLength(3)
+    expect(text).toContain('Call Sam')
+    expect(text).toContain('Buy milk')
+    expect(text).toContain('Return the library book')
+    expect(section().textContent).toContain('1 overdue')
+    // A due date of its own wins over the daily note's date: two days out, so
+    // it waits behind today's tasks.
+    expect(text).not.toContain('Pay the plumber')
+    expect(text).not.toContain('Fix the bike')
   })
 
   it('leaves out a task with only a planned day', () => {

@@ -14,7 +14,7 @@ import {
 import {
   comingUpDayLabel,
   daySummary,
-  hasDueDate,
+  homeDatedTasks,
   homeTaskList,
   meetingsAhead,
   meetingsOnDay,
@@ -321,14 +321,15 @@ export function HomeView({
     [sidebarOpen, onShowSidebar, setView]
   )
 
-  // Home lists only tasks with a due date written for them (on the line or
-  // in the note's frontmatter), as Kiran asked (2026-12-10): no undated task,
-  // and no task that only sits in a daily note. What is due today or overdue
-  // comes first, as in the Tasks list; with nothing due, what is coming up on
-  // a later day. Empty tasks stay out on the Tasks views' switch (#1026), from
-  // the rows, the overdue badge and the "+N more" alike.
+  // Home lists tasks that have a day (Kiran, 2026-12-19): their own due date,
+  // or, when undated, the date of the daily note or the day of the Quick Note
+  // they sit in (`homeDatedTasks`). Undated tasks in other notes stay off. What
+  // is due today or overdue comes first, as in the Tasks list; with nothing
+  // due, what is coming up on a later day. Empty tasks stay out on the Tasks
+  // views' switch (#1026), from the rows, the overdue badge and the "+N more"
+  // alike.
   const { today, upcoming, overdueCount } = useMemo(() => {
-    const shown = filterTasksForDisplay(vaultTasks, showArchivedTasks).filter(hasDueDate)
+    const shown = homeDatedTasks(filterTasksForDisplay(vaultTasks, showArchivedTasks), notes, vaultSettings)
     const render = computeTasksRender(
       hideEmptyTasks ? withoutEmptyTasks(shown).shown : shown,
       '',
@@ -340,7 +341,7 @@ export function HomeView({
       upcoming: render.groups.upcoming,
       overdueCount: render.groups.overdueCount
     }
-  }, [vaultTasks, showArchivedTasks, hideEmptyTasks, now])
+  }, [vaultTasks, showArchivedTasks, hideEmptyTasks, now, notes, vaultSettings])
 
   const { tasks: homeTasks, comingUp } = homeTaskList({ today, upcoming }, (task) =>
     taskDay(task, noteTitleForDate(todayDate))

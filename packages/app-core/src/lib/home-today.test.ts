@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import type { CalendarMeeting } from '@zennotes/bridge-contract/calendar'
+import type { NoteMeta, VaultSettings } from '@shared/ipc'
+import type { VaultTask } from '@shared/tasks'
+import { DEFAULT_VAULT_SETTINGS } from '@shared/ipc'
 import {
   comingUpDayLabel,
   dailyNotePreview,
   daySummary,
   hasDueDate,
+  homeDatedTasks,
+  quickNoteDay,
   homeTaskList,
   meetingsAhead,
   meetingsOnDay,
@@ -121,5 +126,84 @@ describe('hasDueDate: only a due date of its own (Kiran, 2026-12-10)', () => {
   it("does not count the daily note's date or no date at all", () => {
     expect(hasDueDate({ due: '2026-12-10', dueInferred: true })).toBe(false)
     expect(hasDueDate({})).toBe(false)
+  })
+})
+
+describe('homeDatedTasks: the day each task counts on (Kiran, 2026-12-19)', () => {
+  const meta = (path: string, folder: NoteMeta['folder'], createdAt = 0): NoteMeta => ({
+    path,
+    title: path.replace(/^.*\//, '').replace(/\.md$/, ''),
+    folder,
+    siblingOrder: 0,
+    createdAt,
+    updatedAt: createdAt,
+    size: 0,
+    tags: [],
+    wikilinks: [],
+    hasAttachments: false,
+    assetEmbeds: [],
+    excerpt: ''
+  })
+  const t = (id: string, sourcePath: string, extra: Partial<VaultTask> = {}): VaultTask => ({
+    id,
+    sourcePath,
+    noteTitle: id,
+    noteFolder: 'inbox',
+    lineNumber: 0,
+    taskIndex: 0,
+    rawText: `- [ ] ${id}`,
+    content: id,
+    checked: false,
+    forwarded: false,
+    cancelled: false,
+    inProgress: false,
+    waiting: false,
+    tags: [],
+    ...extra
+  })
+  const settings = (tasksDueOnNoteDate: boolean): VaultSettings => ({
+    ...DEFAULT_VAULT_SETTINGS,
+    dailyNotes: { ...DEFAULT_VAULT_SETTINGS.dailyNotes, enabled: true, tasksDueOnNoteDate }
+  })
+  const made = new Date(2026, 11, 18, 21, 30).getTime()
+  const notes = [
+    meta('inbox/Daily Notes/2026-12-19.md', 'inbox'),
+    meta('quick/Buy milk.md', 'quick', made),
+    meta('quick/Quick capture 2026-12-01 0930.md', 'quick', made),
+    meta('inbox/Projects.md', 'inbox')
+  ]
+
+  it('keeps a due date of its own, dates daily-note and Quick Note tasks, and drops the rest', () => {
+    const out = homeDatedTasks(
+      [
+        t('own', 'inbox/Projects.md', { due: '2026-12-25' }),
+        t('daily', 'inbox/Daily Notes/2026-12-19.md'),
+        t('daily-due', 'inbox/Daily Notes/2026-12-19.md', { due: '2026-12-30' }),
+        t('quick', 'quick/Buy milk.md'),
+        t('quick-titled', 'quick/Quick capture 2026-12-01 0930.md'),
+        t('forwarded', 'quick/Buy milk.md', { forwarded: true }),
+        t('other', 'inbox/Projects.md')
+      ],
+      notes,
+      settings(true)
+    )
+    expect(out.map((x) => [x.id, x.due, x.dueInferred ?? false])).toEqual([
+      ['own', '2026-12-25', false],
+      ['daily', '2026-12-19', true],
+      ['daily-due', '2026-12-30', false],
+      ['quick', '2026-12-18', true],
+      ['quick-titled', '2026-12-01', true]
+    ])
+  })
+
+  it("dates a daily note's tasks even with the Tasks views' switch off", () => {
+    const out = homeDatedTasks([t('daily', 'inbox/Daily Notes/2026-12-19.md')], notes, settings(false))
+    expect(out.map((x) => x.due)).toEqual(['2026-12-19'])
+  })
+
+  it('takes a date in the title, else the creation day', () => {
+    expect(quickNoteDay({ title: 'Quick capture 2026-12-01 0930', createdAt: made })).toBe('2026-12-01')
+    expect(quickNoteDay({ title: 'Buy milk', createdAt: made })).toBe('2026-12-18')
+    expect(quickNoteDay({ title: 'Buy milk', createdAt: 0 })).toBeUndefined()
   })
 })

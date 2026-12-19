@@ -3,15 +3,16 @@ import type { VaultTask } from '@shared/tasks'
 import { filterTasksForDisplay } from '@shared/tasks'
 import { taskDay } from '@shared/task-planning'
 import { meetingDay } from '@shared/meeting-notes'
-import { hasDueDate } from './home-today'
+import type { NoteMeta, VaultSettings } from '@shared/ipc'
+import { homeDatedTasks } from './home-today'
 
 /**
  * What the Quick Note side view lists, the older Jotly app's Agenda and
  * Tasks beside its scratch pad (Kiran, 2026-12-10). Pure, so it is tested
  * apart from the view.
  *
- * Tasks follow Home's rule: only open tasks with a due date of their own
- * (`hasDueDate`), grouped Overdue, Today and Coming up (the next week).
+ * Tasks follow Home's rule: only open tasks with a day (`homeDatedTasks`:
+ * their own due date, or a daily note's or Quick Note's date), grouped Overdue, Today and Coming up (the next week).
  * Meetings come from the calendars the vault shows, for today and the next
  * two days; a day with none is left out, except today.
  */
@@ -43,14 +44,19 @@ function isOpen(task: VaultTask): boolean {
   return !task.checked && !task.cancelled && !task.forwarded
 }
 
-export function quickPanelTasks(tasks: readonly VaultTask[], now: Date): QuickPanelTaskGroup[] {
+export function quickPanelTasks(
+  tasks: readonly VaultTask[],
+  now: Date,
+  notes: readonly NoteMeta[] = [],
+  settings: VaultSettings | null = null
+): QuickPanelTaskGroup[] {
   const today = localDayIso(now)
   const last = localDayIso(now, QUICK_PANEL_UPCOMING_DAYS)
   const overdue: QuickPanelTaskGroup['tasks'] = []
   const dueToday: QuickPanelTaskGroup['tasks'] = []
   const upcoming: QuickPanelTaskGroup['tasks'] = []
-  for (const task of filterTasksForDisplay([...tasks], false)) {
-    if (!isOpen(task) || !hasDueDate(task)) continue
+  for (const task of homeDatedTasks(filterTasksForDisplay([...tasks], false), notes, settings)) {
+    if (!isOpen(task)) continue
     const day = taskDay(task, today)
     if (!day) continue
     if (day < today) overdue.push({ task, day })

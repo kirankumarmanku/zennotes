@@ -95,8 +95,10 @@ export function QuickSidePanel({
         if (live) setTasks([])
       })
     const read = window.zen?.calendarMeetings
-    if (read && wantsMeetingNotes) {
-      // Which meetings already have a note: their button reads Open note.
+    {
+      // The notes and settings date a daily note's and a Quick Note's undated
+      // tasks (homeDatedTasks), and say which meetings already have a note
+      // (their button reads Open note).
       void Promise.resolve()
         .then(() => window.zen.listNotes())
         .then((all) => {
@@ -130,7 +132,7 @@ export function QuickSidePanel({
     }
   }, [nonce, reloadKey, wantsMeetingNotes])
 
-  const taskGroups = useMemo(() => quickPanelTasks(tasks, now), [tasks, now])
+  const taskGroups = useMemo(() => quickPanelTasks(tasks, now, notes, vaultSettings), [tasks, now, notes, vaultSettings])
   const agenda = useMemo(() => quickPanelAgenda(meetings, now), [meetings, now])
   const showCalendar = calendarFeedsSupported()
   const todayIso = localDayIso(now)

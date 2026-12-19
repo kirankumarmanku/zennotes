@@ -1,6 +1,8 @@
 import type { CalendarMeeting } from '@zennotes/bridge-contract/calendar'
 import { meetingDay } from '@shared/meeting-notes'
-import { noteTitleForDate } from './vault-layout'
+import type { NoteMeta, VaultSettings } from '@shared/ipc'
+import { inferDailyTaskDueDates, type VaultTask } from '@shared/tasks'
+import { buildDailyNoteDateByPath, noteTitleForDate } from './vault-layout'
 
 /**
  * What Home shows about the day: the meetings on it, in the order they
@@ -37,11 +39,69 @@ export function hasDueDate(task: { due?: string; dueInferred?: boolean }): boole
   return Boolean(task.due) && !task.dueInferred
 }
 
+/** The day a Quick Note was made: a date in its title ("Quick capture
+ *  2026-12-19 0930", or a date-titled Quick Note), else the file's own
+ *  creation time. The title comes first because a note synced in from
+ *  another device can carry the time it landed here. */
+export function quickNoteDay(note: Pick<NoteMeta, 'title' | 'createdAt'>): string | undefined {
+  const m = note.title.match(/\b(\d{4})-(\d{2})-(\d{2})\b/u)
+  if (m) {
+    const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])]
+    const date = new Date(y, mo - 1, d)
+    if (date.getFullYear() === y && date.getMonth() === mo - 1 && date.getDate() === d) return m[0]
+  }
+  return Number.isFinite(note.createdAt) && note.createdAt > 0 ? noteTitleForDate(new Date(note.createdAt)) : undefined
+}
+
+/**
+ * The tasks Home, the Quick Note side view and the iPhone widget list, each
+ * with the day it counts on (Kiran, 2026-12-19, an "effective date"):
+ *
+ *  1. a due date of its own (on the line or in the note's frontmatter) wins;
+ *  2. an undated task in a daily note takes that note's date;
+ *  3. an undated task in a Quick Note (the `quick` folder) takes the day the
+ *     note was made (`quickNoteDay`);
+ *  4. every other undated task stays off.
+ *
+ * Rules 2 and 3 mark the date `dueInferred`, as core's daily-note inference
+ * does, so nothing writes it to the file. Rule 2 holds whether or not the
+ * vault's "Tasks are due on the note's date" setting is on: Kiran asked for
+ * it on Home and the widget. Old daily notes' open tasks count as overdue;
+ * he chose that over a cutoff so he doesn't lose sight of them. A forwarded
+ * (`[>]`) record takes no date, as in core.
+ */
+export function homeDatedTasks<T extends VaultTask>(
+  tasks: readonly T[],
+  notes: readonly NoteMeta[],
+  settings: VaultSettings | null | undefined
+): T[] {
+  const dailyOn = settings
+    ? { ...settings, dailyNotes: { ...settings.dailyNotes, tasksDueOnNoteDate: true } }
+    : settings
+  const dueByPath = buildDailyNoteDateByPath(notes, dailyOn as VaultSettings | null | undefined)
+  const quick = new Map<string, string>()
+  for (const note of notes) {
+    if (note.folder !== 'quick') continue
+    const day = quickNoteDay(note)
+    if (day) quick.set(note.path, day)
+  }
+  const out: T[] = []
+  for (const task of inferDailyTaskDueDates([...tasks], dueByPath) as T[]) {
+    if (task.due) {
+      out.push(task)
+      continue
+    }
+    const day = task.forwarded ? undefined : quick.get(task.sourcePath)
+    if (day) out.push({ ...task, due: day, dueInferred: true })
+  }
+  return out
+}
+
 /**
  * Which tasks Home lists: what is due today or overdue, and with nothing due
  * today, what is coming up on a later day. The caller keeps only tasks with a
- * due date (`hasDueDate`): Kiran found undated tasks, and then daily notes'
- * tasks, cluttering Home (2026-12-08, 2026-12-10).
+ * day (`homeDatedTasks`): Kiran found undated tasks from other notes
+ * cluttering Home (2026-12-08).
  */
 export function homeTaskList<T>(
   groups: { today: readonly T[]; upcoming: readonly T[] },
