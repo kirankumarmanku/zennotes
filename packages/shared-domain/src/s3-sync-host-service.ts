@@ -179,6 +179,8 @@ export interface S3SyncHostServiceDependencies {
     missingSecret: string
     /** Said when this vault has no settings for the target. */
     notConfigured: string
+    /** Files the remote moves at once; S3's default (6) when left out. */
+    remoteConcurrency?: number
   }
 }
 
@@ -620,6 +622,7 @@ export class S3SyncHostService {
     const remote = createS3SyncRemote({
       store,
       prefix: settings.prefix,
+      ...(this.dependencies.target?.remoteConcurrency ? { concurrency: this.dependencies.target.remoteConcurrency } : {}),
       ...(this.dependencies.resolveContent ? { resolveContent: this.dependencies.resolveContent } : {}),
       ...(this.dependencies.contentReferences ? { contentReferences: true } : {}),
       ...(this.dependencies.uploadSource ? { uploadSource: this.dependencies.uploadSource } : {})

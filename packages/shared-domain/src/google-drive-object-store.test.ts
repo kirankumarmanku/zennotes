@@ -88,6 +88,55 @@ describe('Google Drive object store', () => {
     expect(read((await b.get('zotly/log/000000000001.json'))?.body)).toBe(winner)
   })
 
+  it('sends a new blob with one request after one listing, and reads blobs from that listing', async () => {
+    const drive = createFakeDrive()
+    const store = storeOn(drive)
+    await store.put('zotly/vaults/v/blobs/seed', bytes('seed'))
+    const fresh = storeOn(drive)
+    drive.requests.length = 0
+    await Promise.all(
+      Array.from({ length: 20 }, (_, i) => fresh.put(`zotly/vaults/v/blobs/b${i}`, bytes(`blob ${i}`), { ifNoneMatch: '*' }))
+    )
+    const creates = drive.requests.filter((request) => request.startsWith('POST /upload/'))
+    const lists = drive.requests.filter((request) => request.startsWith('GET /drive/v3/files q=') && request.includes("in parents and trashed = false") && !request.includes('name ='))
+    expect(creates).toHaveLength(20)
+    expect(lists).toHaveLength(1)
+    await expect(fresh.put('zotly/vaults/v/blobs/seed', bytes('seed'), { ifNoneMatch: '*' })).rejects.toBeInstanceOf(
+      S3PreconditionFailedError
+    )
+    const reader = storeOn(drive)
+    await reader.get('zotly/vaults/v/blobs/b0')
+    drive.requests.length = 0
+    const read = await Promise.all(Array.from({ length: 20 }, (_, i) => reader.get(`zotly/vaults/v/blobs/b${i}`)))
+    expect(read.map((found) => read && new TextDecoder().decode(found!.body))).toEqual(Array.from({ length: 20 }, (_, i) => `blob ${i}`))
+    expect(drive.requests.every((request) => request.startsWith('GET /drive/v3/files/'))).toBe(true)
+  })
+
+  it('backs off when Drive says to slow down, and finishes the writes', async () => {
+    const drive = createFakeDrive()
+    let throttled = 0
+    const waits: number[] = []
+    const fetchImplementation: typeof fetch = async (input, init) => {
+      if ((init?.method ?? 'GET') === 'POST' && throttled < 5) {
+        throttled += 1
+        return new Response(JSON.stringify({ error: { message: 'Rate limit', errors: [{ reason: 'userRateLimitExceeded' }] } }), { status: 403 })
+      }
+      return drive.fetchImplementation(input, init)
+    }
+    const store = createGoogleDriveObjectStore({
+      rootFolderId: drive.root,
+      token: async () => 'token',
+      fetchImplementation,
+      sleep: async (ms) => {
+        waits.push(ms)
+      }
+    })
+    await Promise.all(Array.from({ length: 10 }, (_, i) => store.put(`zotly/blobs/b${i}`, bytes(`${i}`), { ifNoneMatch: '*' })))
+    expect(drive.named('b9')).toHaveLength(1)
+    expect(waits.length).toBeGreaterThanOrEqual(5)
+    expect(waits.every((ms) => ms > 0)).toBe(true)
+  })
+
   it('lists folders for the picker', async () => {
     const drive = createFakeDrive()
     const store = storeOn(drive)

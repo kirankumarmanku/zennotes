@@ -44,7 +44,41 @@ export const GOOGLE_DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder'
 const PAGE_SIZE = 1000
 /** How far before the newest known file an incremental listing looks. */
 const CREATED_OVERLAP_MS = 5 * 60 * 1000
-const RETRY_DELAYS_MS = [500, 2_000, 6_000]
+/** Retries for a throttled or failed request: exponential, capped, with jitter. */
+const MAX_RETRIES = 7
+const RETRY_BASE_MS = 1_000
+const RETRY_CAP_MS = 32_000
+/** Writes (creates, deletes) Drive takes at once. It throttles a burst of them
+ *  per account, so the limit halves on each "slow down" and grows back slowly. */
+const WRITES_START = 10
+const WRITES_MAX = 16
+
+class Gate {
+  private active = 0
+  private readonly waiting: Array<() => void> = []
+  constructor(public limit: number) {}
+  async run<T>(work: () => Promise<T>): Promise<T> {
+    while (this.active >= this.limit) await new Promise<void>((resolve) => this.waiting.push(resolve))
+    this.active += 1
+    try {
+      return await work()
+    } finally {
+      this.active -= 1
+      this.waiting.shift()?.()
+    }
+  }
+  /** Wake waiters after the limit grew. */
+  release(): void {
+    while (this.active + 0 < this.limit && this.waiting.length) this.waiting.shift()?.()
+  }
+}
+
+function retryDelay(attempt: number, retryAfter: string | null): number {
+  const seconds = retryAfter ? Number(retryAfter) : NaN
+  if (Number.isFinite(seconds) && seconds > 0) return Math.min(RETRY_CAP_MS * 2, seconds * 1000)
+  const base = Math.min(RETRY_CAP_MS, RETRY_BASE_MS * 2 ** attempt)
+  return base / 2 + Math.random() * (base / 2)
+}
 
 /** An access token, refreshed by the caller when it runs out. */
 export type GoogleDriveTokenSource = (options?: { forceRefresh?: boolean }) => Promise<string>
@@ -56,7 +90,19 @@ export interface GoogleDriveObjectStoreOptions {
   fetchImplementation?: typeof fetch
   /** For tests: skip the waits between retries. */
   sleep?: (ms: number) => Promise<void>
+  /**
+   * Keys named by their own content's hash (sync's `blobs/`). Two copies of
+   * one are the same file, so a create needs no race check: the folder is
+   * listed once, a name already in it is taken as written, and anything
+   * else is created with one request.
+   */
+  contentAddressed?: (key: string) => boolean
+  /** Requests in flight at once. Defaults to 16. */
+  maxConcurrent?: number
 }
+
+const DEFAULT_MAX_CONCURRENT = 16
+const DEFAULT_CONTENT_ADDRESSED = (key: string) => /\/blobs\/[^/]+$/.test(key)
 
 /** Any answer Drive gave that was not a success. */
 export class GoogleDriveRequestError extends Error {
@@ -95,53 +141,100 @@ function byCreation(a: GoogleDriveFile, b: GoogleDriveFile): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
 }
 
-/** Talks to the Drive API with retries on 429/5xx and one token refresh on 401. */
+/**
+ * Talks to the Drive API: at most `maxConcurrent` requests at once, writes
+ * through a gate that backs off when Drive says to slow down, retries on
+ * 429/5xx and rate-limit 403s with exponential backoff, and one token
+ * refresh on 401.
+ */
 export class GoogleDriveClient {
   private readonly fetcher: typeof fetch
   private readonly sleep: (ms: number) => Promise<void>
+  private readonly all: Gate
+  private readonly writes = new Gate(WRITES_START)
+  private writeStreak = 0
 
   constructor(
     private readonly token: GoogleDriveTokenSource,
-    options: { fetchImplementation?: typeof fetch; sleep?: (ms: number) => Promise<void> } = {}
+    options: { fetchImplementation?: typeof fetch; sleep?: (ms: number) => Promise<void>; maxConcurrent?: number } = {}
   ) {
     this.fetcher = options.fetchImplementation ?? ((input, init) => fetch(input, init))
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
+    this.all = new Gate(Math.max(1, options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT))
   }
 
   async request(url: string, init: RequestInit = {}, allowNotFound = false): Promise<Response | null> {
+    const write = (init.method ?? 'GET') !== 'GET'
     let refreshed = false
     for (let attempt = 0; ; attempt += 1) {
-      const token = await this.token(refreshed ? { forceRefresh: true } : {})
-      let response: Response
-      try {
-        response = await this.fetcher(url, {
-          ...init,
-          headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${token}` }
-        })
-      } catch (error) {
-        if (attempt < RETRY_DELAYS_MS.length) {
-          await this.sleep(RETRY_DELAYS_MS[attempt])
-          continue
-        }
-        throw error
+      const outcome = await (write ? this.writes : this.all).run(() =>
+        (write ? this.all.run(() => this.once(url, init, refreshed)) : this.once(url, init, refreshed))
+      )
+      if (outcome.kind === 'ok') {
+        if (write) this.wroteOk()
+        return outcome.response
       }
-      if (response.ok) return response
-      if (response.status === 404 && allowNotFound) return null
-      if (response.status === 401 && !refreshed) {
+      if (outcome.kind === 'missing' && allowNotFound) return null
+      if (outcome.kind === 'unauthorized' && !refreshed) {
         refreshed = true
         continue
       }
-      const { message, reason } = await readGoogleError(response)
-      const retryable =
-        response.status === 429 ||
-        response.status >= 500 ||
-        (response.status === 403 && (reason === 'rateLimitExceeded' || reason === 'userRateLimitExceeded'))
-      if (retryable && attempt < RETRY_DELAYS_MS.length) {
-        await this.sleep(RETRY_DELAYS_MS[attempt])
+      if (outcome.kind === 'throttled' && write) this.slowDown()
+      if ((outcome.kind === 'throttled' || outcome.kind === 'network') && attempt < MAX_RETRIES) {
+        await this.sleep(retryDelay(attempt, outcome.retryAfter))
         continue
       }
-      throw new GoogleDriveRequestError(message, response.status, reason)
+      if (outcome.kind === 'network') throw outcome.error
+      throw outcome.error ?? new GoogleDriveRequestError(`Google Drive answered ${outcome.status}.`, outcome.status, null)
     }
+  }
+
+  private wroteOk(): void {
+    this.writeStreak += 1
+    if (this.writeStreak >= 20 && this.writes.limit < WRITES_MAX) {
+      this.writeStreak = 0
+      this.writes.limit += 1
+      this.writes.release()
+    }
+  }
+
+  private slowDown(): void {
+    this.writeStreak = 0
+    this.writes.limit = Math.max(1, Math.floor(this.writes.limit / 2))
+  }
+
+  private async once(
+    url: string,
+    init: RequestInit,
+    refreshed: boolean
+  ): Promise<
+    | { kind: 'ok'; response: Response }
+    | { kind: 'missing' | 'unauthorized'; status: number; error?: GoogleDriveRequestError }
+    | { kind: 'throttled'; status: number; retryAfter: string | null; error: GoogleDriveRequestError }
+    | { kind: 'failed'; status: number; error: GoogleDriveRequestError }
+    | { kind: 'network'; status: 0; retryAfter: null; error: unknown }
+  > {
+    const token = await this.token(refreshed ? { forceRefresh: true } : {})
+    let response: Response
+    try {
+      response = await this.fetcher(url, {
+        ...init,
+        headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${token}` }
+      })
+    } catch (error) {
+      return { kind: 'network', status: 0, retryAfter: null, error }
+    }
+    if (response.ok) return { kind: 'ok', response }
+    if (response.status === 404) return { kind: 'missing', status: 404, error: new GoogleDriveRequestError('Not found on Google Drive.', 404, 'notFound') }
+    if (response.status === 401) return { kind: 'unauthorized', status: 401, error: new GoogleDriveRequestError('Google refused the sign-in.', 401, null) }
+    const { message, reason } = await readGoogleError(response)
+    const error = new GoogleDriveRequestError(message, response.status, reason)
+    const throttled =
+      response.status === 429 ||
+      response.status >= 500 ||
+      (response.status === 403 && (reason === 'rateLimitExceeded' || reason === 'userRateLimitExceeded'))
+    if (throttled) return { kind: 'throttled', status: response.status, retryAfter: response.headers.get('retry-after'), error }
+    return { kind: 'failed', status: response.status, error }
   }
 
   async json<T>(url: string, init: RequestInit = {}): Promise<T> {
@@ -255,8 +348,27 @@ export function createGoogleDriveObjectStore(options: GoogleDriveObjectStoreOpti
 } {
   const client = new GoogleDriveClient(options.token, {
     ...(options.fetchImplementation ? { fetchImplementation: options.fetchImplementation } : {}),
-    ...(options.sleep ? { sleep: options.sleep } : {})
+    ...(options.sleep ? { sleep: options.sleep } : {}),
+    ...(options.maxConcurrent ? { maxConcurrent: options.maxConcurrent } : {})
   })
+  const contentAddressed = options.contentAddressed ?? DEFAULT_CONTENT_ADDRESSED
+  const listings = new Map<string, Promise<void>>()
+
+  /** List the whole folder once, so names in it need no request each. */
+  async function indexed(folderId: string): Promise<FolderIndex> {
+    const entry = index(folderId)
+    if (entry.complete) return entry
+    let pending = listings.get(folderId)
+    if (!pending) {
+      pending = (async () => {
+        remember(folderId, await client.listAll(`${googleDriveQueryLiteral(folderId)} in parents and trashed = false`))
+        entry.complete = true
+      })().finally(() => listings.delete(folderId))
+      listings.set(folderId, pending)
+    }
+    await pending
+    return entry
+  }
   /** Folder path (no trailing slash, '' for the root) -> folder id. */
   const folders = new Map<string, string>([['', options.rootFolderId]])
   const folderLookups = new Map<string, Promise<string | null>>()
@@ -388,6 +500,12 @@ export function createGoogleDriveObjectStore(options: GoogleDriveObjectStoreOpti
 
     async get(key: string): Promise<S3StoredObject | null> {
       const { folder, name } = split(key)
+      if (contentAddressed(key)) {
+        // A first sync reads thousands of these: one listing names them all.
+        const id = await folderId(folder, false)
+        if (!id) return null
+        await indexed(id)
+      }
       const file = await findFile(folder, name)
       if (!file) return null
       const body = await client.download(file.id)
@@ -410,6 +528,16 @@ export function createGoogleDriveObjectStore(options: GoogleDriveObjectStoreOpti
       const { folder, name } = split(key)
       const parent = (await folderId(folder, true))!
       const contentType = putOptions.contentType ?? 'application/octet-stream'
+      if (putOptions.ifNoneMatch === '*' && contentAddressed(key)) {
+        // The same name holds the same bytes, so a copy another device just
+        // wrote costs a duplicate file at most, never a wrong one: no race
+        // check, one request per new file.
+        const entry = await indexed(parent)
+        if (entry.files.has(name)) throw new S3PreconditionFailedError(key)
+        const made = await client.createFile(name, parent, body, contentType)
+        remember(parent, [made])
+        return { etag: made.id }
+      }
       if (putOptions.ifNoneMatch === '*') {
         const existing = await childrenNamed(parent, name, false)
         if (existing.length) {

@@ -58,6 +58,8 @@ import { S3SyncError } from './s3-sync-remote'
  */
 
 export const GOOGLE_DRIVE_SYNC_PREFIX = 'zotly/'
+/** Files a Drive sync moves at once. */
+export const GOOGLE_DRIVE_SYNC_CONCURRENCY = 16
 const PENDING_LIFETIME_MS = 10 * 60 * 1000
 
 export interface GoogleDriveSyncMeta {
@@ -126,7 +128,10 @@ export class GoogleDriveSyncHostService {
         remoteName: (settings) => `Google Drive (${this.folderNames.get(settings.bucket) ?? 'folder'})`,
         legacyImport: false,
         missingSecret: `The Google sign-in is missing from this ${this.device}. Sign in to Google again in Settings.`,
-        notConfigured: 'This vault does not sync with Google Drive.'
+        notConfigured: 'This vault does not sync with Google Drive.',
+        // Drive answers each file in its own request, so many go at once;
+        // the store's own gate keeps writes under Drive's per-account limit.
+        remoteConcurrency: GOOGLE_DRIVE_SYNC_CONCURRENCY
       }
     })
   }
