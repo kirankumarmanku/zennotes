@@ -102,7 +102,7 @@ export function createFakeDrive(options: { rootId?: string } = {}) {
         return new Response(null, { status: 204 })
       }
       if (!file || file.trashed) return new Response(JSON.stringify({ error: { message: 'File not found', errors: [{ reason: 'notFound' }] } }), { status: 404 })
-      if (url.searchParams.get('alt') === 'media') return new Response(file.body as unknown as BodyInit, { status: 200 })
+      if (url.searchParams.get('alt') === 'media') return new Response(file.body as unknown as ConstructorParameters<typeof Response>[0], { status: 200 })
       return new Response(JSON.stringify(meta(file)), { status: 200 })
     }
     if (url.host === 'oauth2.googleapis.com' && url.pathname === '/token') {
