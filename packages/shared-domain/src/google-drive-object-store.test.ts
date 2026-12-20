@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import type { CloudSyncContent, CloudSyncMutation } from '@zennotes/bridge-contract/cloud-sync'
-import { createGoogleDriveObjectStore, GoogleDriveClient, listGoogleDriveFolders } from './google-drive-object-store'
+import { createGoogleDriveObjectStore, GoogleDriveClient, listGoogleDriveFolders, listGoogleDriveSyncVaults } from './google-drive-object-store'
 import { createFakeDrive } from './google-drive-fake'
 import { S3PreconditionFailedError } from './s3-object-store'
 import { createS3SyncRemote, ensureS3SyncVault } from './s3-sync-remote'
@@ -173,6 +173,21 @@ describe('Google Drive object store', () => {
     await store.put('Archive/y', bytes('y'))
     const client = new GoogleDriveClient(async () => 'token', { fetchImplementation: drive.fetchImplementation })
     expect((await listGoogleDriveFolders(client, drive.root)).map((folder) => folder.name)).toEqual(['Archive', 'Notes'])
+  })
+
+  it('finds the sync vaults other devices made in a folder', async () => {
+    const drive = createFakeDrive()
+    const client = new GoogleDriveClient(async () => 'token', { fetchImplementation: drive.fetchImplementation })
+    expect(await listGoogleDriveSyncVaults(client, drive.root)).toEqual([])
+    await ensureS3SyncVault(storeOn(drive), { prefix: 'zotly/', vaultId: 'personal-zen', name: 'Personal-Zen' })
+    await ensureS3SyncVault(storeOn(drive), { prefix: 'zotly/', vaultId: 'personal-2', name: 'personal 2' })
+    await storeOn(drive).put('zotly/vaults/stray/notes.txt', bytes('not a vault'))
+    const vaults = await listGoogleDriveSyncVaults(client, drive.root)
+    expect(vaults.map((vault) => [vault.id, vault.name]).sort()).toEqual([
+      ['personal-2', 'personal 2'],
+      ['personal-zen', 'Personal-Zen']
+    ])
+    expect(vaults.every((vault) => typeof vault.createdAt === 'string')).toBe(true)
   })
 
   it('refreshes the token once on a 401 and retries a 503', async () => {

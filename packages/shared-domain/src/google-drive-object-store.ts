@@ -902,3 +902,52 @@ export async function googleDriveFolderName(client: GoogleDriveClient, id: strin
   if (!file || file.mimeType !== GOOGLE_DRIVE_FOLDER_MIME) return null
   return file.name
 }
+
+export interface GoogleDriveSyncVaultEntry {
+  /** The vault's id in the folder (`vaults/<id>/`). */
+  id: string
+  /** The name the device that made it gave it. */
+  name: string
+  createdAt: string | null
+}
+
+/**
+ * The sync vaults already in a Drive folder (`<folder>/zotly/vaults/*`), by
+ * their vault.json, for "join a vault already here". Folders with no
+ * readable vault.json are left out.
+ */
+export async function listGoogleDriveSyncVaults(
+  client: GoogleDriveClient,
+  folderId: string,
+  prefix = 'zotly/'
+): Promise<GoogleDriveSyncVaultEntry[]> {
+  let parent = folderId
+  for (const part of `${prefix}vaults`.split('/').filter(Boolean)) {
+    const found = await client.listAll(
+      [`${googleDriveQueryLiteral(parent)} in parents`, `name = ${googleDriveQueryLiteral(part)}`, 'trashed = false', `mimeType = '${GOOGLE_DRIVE_FOLDER_MIME}'`].join(' and ')
+    )
+    if (!found.length) return []
+    parent = found.sort(byCreation)[0].id
+  }
+  const vaultFolders = await client.listAll(
+    [`${googleDriveQueryLiteral(parent)} in parents`, 'trashed = false', `mimeType = '${GOOGLE_DRIVE_FOLDER_MIME}'`].join(' and ')
+  )
+  const out: GoogleDriveSyncVaultEntry[] = []
+  for (const folder of vaultFolders.sort(byCreation)) {
+    const records = await client.listAll(
+      [`${googleDriveQueryLiteral(folder.id)} in parents`, "name = 'vault.json'", 'trashed = false'].join(' and ')
+    )
+    const record = records.sort(byCreation)[0]
+    if (!record) continue
+    const body = await client.download(record.id)
+    if (!body) continue
+    try {
+      const info = JSON.parse(new TextDecoder().decode(body)) as { vault_id?: string; name?: string; created_at?: string }
+      if (typeof info.vault_id !== 'string' || info.vault_id !== folder.name) continue
+      out.push({ id: info.vault_id, name: typeof info.name === 'string' && info.name ? info.name : info.vault_id, createdAt: info.created_at ?? null })
+    } catch {
+      // Not a vault Zotly wrote.
+    }
+  }
+  return out
+}

@@ -4,7 +4,8 @@ import type {
   GoogleDriveSyncConflictChoice,
   GoogleDriveSyncConnectInput,
   GoogleDriveSyncRunResult,
-  GoogleDriveSyncStatus
+  GoogleDriveSyncStatus,
+  GoogleDriveSyncVault
 } from './google-drive-sync.js'
 
 /**
@@ -267,6 +268,8 @@ export interface ZenBridge {
   googleDriveSignIn?(): Promise<void>
   /** Folders directly inside one ('root' for My Drive), for the picker. */
   googleDriveListFolders?(parentId: string): Promise<GoogleDriveFolder[]>
+  /** The sync vaults already in a folder, so a second device joins one. */
+  googleDriveListVaults?(folderId: string): Promise<GoogleDriveSyncVault[]>
   /** Choose the folder and run the first sync. */
   googleDriveConnect?(input: GoogleDriveSyncConnectInput): Promise<GoogleDriveSyncRunResult>
   googleDriveSyncNow?(): Promise<GoogleDriveSyncRunResult>

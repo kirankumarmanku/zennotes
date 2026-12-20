@@ -5056,6 +5056,9 @@ function registerIpc(): void {
   handle(IPC.GOOGLE_DRIVE_SYNC_LIST_FOLDERS, async (_e, parentId: unknown) =>
     await getGoogleDriveSyncService().listFolders(requireS3SyncVaultRoot(), parentId),
   );
+  handle(IPC.GOOGLE_DRIVE_SYNC_LIST_VAULTS, async (_e, folderId: unknown) =>
+    await getGoogleDriveSyncService().listVaults(requireS3SyncVaultRoot(), folderId),
+  );
   handle(IPC.GOOGLE_DRIVE_SYNC_CONNECT, async (_e, input: unknown) =>
     await getGoogleDriveSyncService().connect(requireS3SyncVaultRoot(), input),
   );

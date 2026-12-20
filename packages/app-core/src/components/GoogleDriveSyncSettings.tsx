@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   GoogleDriveFolder,
   GoogleDriveSyncConflictChoice,
-  GoogleDriveSyncStatus
+  GoogleDriveSyncStatus,
+  GoogleDriveSyncVault
 } from '@zennotes/bridge-contract/google-drive-sync'
+import { s3VaultIdFor } from '@zennotes/shared-domain/s3-sync-host-service'
 import { Button } from './ui/Button'
 import { onGoogleDriveAutoSyncRun, onGoogleDriveAutoSyncStart } from '../lib/google-drive-auto-sync'
 import { s3SyncProgressText, S3_SYNC_LONG_RUN_MS, S3_SYNC_PROGRESS_POLL_MS } from './S3SyncSettings'
@@ -24,6 +26,36 @@ const FIELD =
 function errorText(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error)
   return raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+}
+
+function vaultIdOf(name: string): string | null {
+  try {
+    return s3VaultIdFor(name)
+  } catch {
+    return null
+  }
+}
+
+/** The name to connect with so the device joins `vault` (its id comes from the name). */
+export function googleDriveJoinName(vault: GoogleDriveSyncVault): string {
+  return vaultIdOf(vault.name) === vault.id ? vault.name : vault.id
+}
+
+/** Which vault already in a folder to offer first: the one named alike, or the only one. */
+export function googleDriveDefaultVault(vaults: GoogleDriveSyncVault[], name: string): string | null {
+  const id = vaultIdOf(name)
+  const same = vaults.find((vault) => vault.id === id)
+  if (same) return same.id
+  return vaults.length === 1 ? vaults[0].id : null
+}
+
+/** The warning when a folder holds other vaults than this device's. */
+export function googleDriveOtherVaultsText(others: string[] | undefined, device: string): string | null {
+  if (!others?.length) return null
+  const names = others.map((name) => `“${name}”`)
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+  const noun = names.length === 1 ? 'another vault' : 'other vaults'
+  return `This Drive folder also holds ${noun}, ${list}. Notes pass only between devices that sync the same vault, so changes made on a device that uses ${names.length === 1 ? 'it' : 'one of them'} don’t reach this ${device}. To bring them together, disconnect on one device and connect it again to this folder, choosing the vault the other device uses.`
 }
 
 function summary(result: { pulled: number; pushed: number; conflicts: number }): string {
@@ -79,6 +111,10 @@ export function GoogleDriveSyncSettings({
   const [trail, setTrail] = useState<GoogleDriveFolder[]>([{ id: 'root', name: 'My Drive' }])
   const [folders, setFolders] = useState<GoogleDriveFolder[] | null>(null)
   const [vaultName, setVaultName] = useState(suggestedVaultName || localVaultName)
+  /** Vaults already in the folder in view; null while reading. */
+  const [existing, setExisting] = useState<GoogleDriveSyncVault[] | null>(null)
+  /** The vault to join, or 'new' to start one named `vaultName`. */
+  const [joinId, setJoinId] = useState<string>('new')
   const listing = useRef(0)
 
   const refresh = useCallback(async () => {
@@ -140,6 +176,40 @@ export function GoogleDriveSyncSettings({
       })
   }, [choosing, current.id])
 
+  useEffect(() => {
+    setExisting(null)
+    if (!choosing || current.id === 'root') {
+      setExisting([])
+      return
+    }
+    const call = window.zen?.googleDriveListVaults
+    if (!call) {
+      setExisting([])
+      return
+    }
+    let live = true
+    call(current.id)
+      .then((found) => {
+        if (live) setExisting(found)
+      })
+      .catch(() => {
+        if (live) setExisting([])
+      })
+    return () => {
+      live = false
+    }
+  }, [choosing, current.id])
+
+  useEffect(() => {
+    if (existing === null) return
+    setJoinId(googleDriveDefaultVault(existing, vaultName) ?? 'new')
+    // Only when the folder's list arrives; typing a name doesn't move the pick.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [existing])
+
+  const joining = existing?.find((vault) => vault.id === joinId) ?? null
+  const connectName = joining ? googleDriveJoinName(joining) : vaultName.trim()
+
   const run = async (label: string, task: () => Promise<Message | null>): Promise<void> => {
     if (busy) return
     setBusy(label)
@@ -169,7 +239,7 @@ export function GoogleDriveSyncSettings({
     if (!call) return
     void run(`Setting up ${current.name} and syncing…`, async () => ({
       tone: 'ok',
-      text: summary(await call({ folderId: current.id, vaultName: vaultName.trim() }))
+      text: summary(await call({ folderId: current.id, vaultName: connectName }))
     }))
   }
 
@@ -263,17 +333,39 @@ export function GoogleDriveSyncSettings({
               </button>
             ))}
           </div>
-          <label className="block space-y-1 text-xs text-ink-600">
-            <span>Vault name in the folder (use the same name on each device, and the S3 vault’s name to keep them alike)</span>
-            <input className={FIELD} value={vaultName} placeholder="Notes" spellCheck={false}
-              onChange={(e) => setVaultName(e.target.value)} />
-          </label>
+          {existing === null && <div className="text-xs text-ink-500">Looking for vaults already in {current.name}…</div>}
+          {existing !== null && existing.length > 0 && (
+            <div className="space-y-1 text-xs text-ink-600" role="radiogroup" aria-label="Vault in this folder">
+              <div>
+                {current.name} already holds {existing.length === 1 ? 'a vault' : `${existing.length} vaults`} from another
+                device. Join the one your other devices use so notes pass between them.
+              </div>
+              {existing.map((vault) => (
+                <label key={vault.id} className="flex items-center gap-2 py-0.5 text-sm text-ink-800">
+                  <input type="radio" name="google-drive-vault" checked={joinId === vault.id}
+                    onChange={() => setJoinId(vault.id)} />
+                  <span>Join “{vault.name}”{vault.createdAt ? ` (made ${new Date(vault.createdAt).toLocaleDateString()})` : ''}</span>
+                </label>
+              ))}
+              <label className="flex items-center gap-2 py-0.5 text-sm text-ink-800">
+                <input type="radio" name="google-drive-vault" checked={joinId === 'new'} onChange={() => setJoinId('new')} />
+                <span>Start a new vault</span>
+              </label>
+            </div>
+          )}
+          {existing !== null && !joining && (
+            <label className="block space-y-1 text-xs text-ink-600">
+              <span>Vault name in the folder (use the same name on each device, and the S3 vault’s name to keep them alike)</span>
+              <input className={FIELD} value={vaultName} placeholder="Notes" spellCheck={false}
+                onChange={(e) => setVaultName(e.target.value)} />
+            </label>
+          )}
         </div>
       )}
 
       <div className="flex flex-wrap items-center gap-2">
         {choosing && (
-          <Button variant="primary" disabled={!vaultName.trim() || busy !== null} onClick={connect}>
+          <Button variant="primary" disabled={!connectName || existing === null || busy !== null} onClick={connect}>
             Sync with {current.name}
           </Button>
         )}
@@ -293,6 +385,12 @@ export function GoogleDriveSyncSettings({
           </Button>
         )}
       </div>
+
+      {status?.configured && googleDriveOtherVaultsText(status.otherVaults, device) && (
+        <div className="rounded-xl border border-paper-300/70 bg-paper-100/80 px-3 py-2 text-xs leading-5 text-ink-700">
+          {googleDriveOtherVaultsText(status.otherVaults, device)}
+        </div>
+      )}
 
       {status?.configured && (
         <div className="text-xs leading-5 text-ink-500">

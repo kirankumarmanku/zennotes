@@ -129,6 +129,38 @@ describe('GoogleDriveSyncService', () => {
     expect(await readFile(path.join(other.root, 'hello.md'), 'utf8')).toBe('# Hello from the Mac\n')
   })
 
+  it('warns when the folder holds another device’s vault, and lets a device join it', async () => {
+    const drive = createFakeDrive({ rootId: 'notes-folder' })
+    drive.files.get('notes-folder')!.parents = ['root']
+    const mac = await computer({ drive, code: 'mac' })
+    await mac.drive!.signInWithGoogle(mac.root)
+    await writeFile(path.join(mac.root, 'meeting.md'), 'Latest from the Mac\n')
+    await mac.drive!.connect(mac.root, { folderId: 'notes-folder', vaultName: 'personal 2' })
+
+    // A second computer starts its own vault in the same folder by mistake.
+    const other = await computer({ drive, code: 'other' })
+    await other.drive!.signInWithGoogle(other.root)
+    expect(await other.drive!.listVaults(other.root, 'notes-folder')).toMatchObject([{ id: 'personal-2', name: 'personal 2' }])
+    await other.drive!.connect(other.root, { folderId: 'notes-folder', vaultName: 'Personal-Zen' })
+    await expect(readFile(path.join(other.root, 'meeting.md'), 'utf8')).rejects.toThrow()
+
+    // Status reads the folder in the background, then names the other vault.
+    let warned: string[] | undefined
+    for (let tries = 0; tries < 50 && !warned?.length; tries++) {
+      warned = (await mac.drive!.status(mac.root)).otherVaults
+      if (!warned?.length) await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    expect(warned).toEqual(['Personal-Zen'])
+
+    // The second computer rejoins the Mac's vault and gets its notes.
+    await other.drive!.disconnect(other.root)
+    await other.drive!.signInWithGoogle(other.root)
+    const vaults = await other.drive!.listVaults(other.root, 'notes-folder')
+    expect(vaults.map((vault) => vault.id).sort()).toEqual(['personal-2', 'personal-zen'])
+    await other.drive!.connect(other.root, { folderId: 'notes-folder', vaultName: 'personal 2' })
+    expect(await readFile(path.join(other.root, 'meeting.md'), 'utf8')).toBe('Latest from the Mac\n')
+  })
+
   it('refuses a new folder until the old one is disconnected, and signs out on disconnect', async () => {
     const drive = createFakeDrive({ rootId: 'notes-folder' })
     const mac = await computer({ drive })

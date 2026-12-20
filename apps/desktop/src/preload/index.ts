@@ -27,6 +27,7 @@ import type {
 } from '@zennotes/bridge-contract/s3-sync'
 import type {
   GoogleDriveFolder,
+  GoogleDriveSyncVault,
   GoogleDriveSyncConflictChoice,
   GoogleDriveSyncConnectInput,
   GoogleDriveSyncRunResult,
@@ -385,6 +386,8 @@ const api: ZenBridge = {
   googleDriveSignIn: (): Promise<void> => ipcRenderer.invoke(IPC.GOOGLE_DRIVE_SYNC_SIGN_IN),
   googleDriveListFolders: (parentId: string): Promise<GoogleDriveFolder[]> =>
     ipcRenderer.invoke(IPC.GOOGLE_DRIVE_SYNC_LIST_FOLDERS, parentId),
+  googleDriveListVaults: (folderId: string): Promise<GoogleDriveSyncVault[]> =>
+    ipcRenderer.invoke(IPC.GOOGLE_DRIVE_SYNC_LIST_VAULTS, folderId),
   googleDriveConnect: (input: GoogleDriveSyncConnectInput): Promise<GoogleDriveSyncRunResult> =>
     ipcRenderer.invoke(IPC.GOOGLE_DRIVE_SYNC_CONNECT, input),
   googleDriveSyncNow: (): Promise<GoogleDriveSyncRunResult> => ipcRenderer.invoke(IPC.GOOGLE_DRIVE_SYNC_NOW),

@@ -1,5 +1,6 @@
 import type {
   GoogleDriveFolder,
+  GoogleDriveSyncVault,
   GoogleDriveSyncConflictChoice,
   GoogleDriveSyncConnectInput,
   GoogleDriveSyncRunResult,
@@ -216,6 +217,10 @@ export async function signInMobileGoogleDrive(vault: PortableVault): Promise<voi
 
 export async function listMobileGoogleDriveFolders(vault: PortableVault, parentId: string): Promise<GoogleDriveFolder[]> {
   return hostService().listFolders(await vaultRef(vault), parentId)
+}
+
+export async function listMobileGoogleDriveVaults(vault: PortableVault, folderId: string): Promise<GoogleDriveSyncVault[]> {
+  return hostService().listVaults(await vaultRef(vault), folderId)
 }
 
 export async function connectMobileGoogleDrive(

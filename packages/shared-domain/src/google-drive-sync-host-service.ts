@@ -3,7 +3,8 @@ import type {
   GoogleDriveFolder,
   GoogleDriveSyncConnectInput,
   GoogleDriveSyncRunResult,
-  GoogleDriveSyncStatus
+  GoogleDriveSyncStatus,
+  GoogleDriveSyncVault
 } from '@zennotes/bridge-contract/google-drive-sync'
 import type { CloudSyncCoordinator, CloudSyncProgress, CloudSyncRemote } from './cloud-sync-coordinator'
 import {
@@ -24,6 +25,7 @@ import {
   googleDriveFolderName,
   GoogleDriveRequestError,
   listGoogleDriveFolders,
+  listGoogleDriveSyncVaults,
   type GoogleDriveTokenSource
 } from './google-drive-object-store'
 import {
@@ -61,6 +63,7 @@ export const GOOGLE_DRIVE_SYNC_PREFIX = 'zotly/'
 /** Blobs a Drive sync hands the store at once: a whole batch, so they share
  *  one pack. The store's own gates keep Drive requests to 16 at a time. */
 export const GOOGLE_DRIVE_SYNC_CONCURRENCY = 128
+const FOLDER_VAULTS_TTL_MS = 5 * 60 * 1000
 const PENDING_LIFETIME_MS = 10 * 60 * 1000
 
 export interface GoogleDriveSyncMeta {
@@ -100,6 +103,8 @@ export class GoogleDriveSyncHostService {
   private readonly inner: S3SyncHostService
   private readonly tokens = new Map<string, GoogleDriveTokenSource>()
   private readonly folderNames = new Map<string, string>()
+  /** Folder id -> the vaults in it, read at most every few minutes for status. */
+  private readonly folderVaults = new Map<string, { at: number; loading: boolean; vaults: GoogleDriveSyncVault[] | null }>()
   private metaCache: GoogleDriveSyncMeta | null = null
   private metaWrite: Promise<unknown> = Promise.resolve()
   private readonly now: () => number
@@ -194,7 +199,51 @@ export class GoogleDriveSyncHostService {
       syncing: s3.syncing,
       progress: s3.progress ?? null,
       syncingSince: s3.syncingSince ?? null,
-      conflicts: s3.conflicts
+      conflicts: s3.conflicts,
+      otherVaults: s3.configured && s3.bucket && signedIn ? this.otherVaults(vault, s3.bucket, s3.vaultName) : []
+    }
+  }
+
+  /**
+   * Names of the folder's vaults other than this one. Status never waits on
+   * Drive for this: the first call starts the read and the next status shows it.
+   */
+  private otherVaults(vault: S3SyncVaultRef, folderId: string, vaultName: string | null): string[] {
+    let ownId: string | null = null
+    try {
+      ownId = vaultName ? s3VaultIdFor(vaultName) : null
+    } catch {
+      ownId = null
+    }
+    const cached = this.folderVaults.get(folderId)
+    if (!cached || (!cached.loading && this.now() - cached.at > FOLDER_VAULTS_TTL_MS)) {
+      const entry = { at: this.now(), loading: true, vaults: (cached?.vaults ?? null) as GoogleDriveSyncVault[] | null }
+      this.folderVaults.set(folderId, entry)
+      void this.driveClient(vault)
+        .then((client) => listGoogleDriveSyncVaults(client, folderId, GOOGLE_DRIVE_SYNC_PREFIX))
+        .then((vaults) => {
+          entry.vaults = vaults
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          entry.loading = false
+          entry.at = this.now()
+        })
+    }
+    const vaults = this.folderVaults.get(folderId)?.vaults ?? []
+    return vaults.filter((entry) => entry.id !== ownId).map((entry) => entry.name)
+  }
+
+  /** The sync vaults already in a folder, for joining one another device made. */
+  async listVaults(vault: S3SyncVaultRef, folderId: unknown): Promise<GoogleDriveSyncVault[]> {
+    const id = typeof folderId === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(folderId) ? folderId : null
+    if (!id || id === 'root') return []
+    try {
+      const vaults = await listGoogleDriveSyncVaults(await this.driveClient(vault), id, GOOGLE_DRIVE_SYNC_PREFIX)
+      this.folderVaults.set(id, { at: this.now(), loading: false, vaults })
+      return vaults
+    } catch (error) {
+      throw new Error(describeGoogleDriveSyncError(error, null))
     }
   }
 
@@ -305,6 +354,7 @@ export class GoogleDriveSyncHostService {
     }
     if (!folderName) throw new S3SyncInputError('That folder is gone, or this Google account cannot open it.')
     this.folderNames.set(folderId, folderName)
+    this.folderVaults.delete(folderId)
     await this.updateMeta((meta) => ({
       ...meta,
       vaults: { ...meta.vaults, [vault.key]: { account: record.account, folderName } }

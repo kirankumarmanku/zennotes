@@ -5,6 +5,7 @@ import path from 'node:path'
 import type { CloudSyncRunSummary } from '@zennotes/bridge-contract/cloud-sync'
 import type {
   GoogleDriveFolder,
+  GoogleDriveSyncVault,
   GoogleDriveSyncRunResult,
   GoogleDriveSyncStatus
 } from '@zennotes/bridge-contract/google-drive-sync'
@@ -169,6 +170,10 @@ export class GoogleDriveSyncService {
 
   listFolders(root: string, parentId: unknown): Promise<GoogleDriveFolder[]> {
     return this.host.listFolders(ref(root), parentId)
+  }
+
+  listVaults(root: string, folderId: unknown): Promise<GoogleDriveSyncVault[]> {
+    return this.host.listVaults(ref(root), folderId)
   }
 
   connect(root: string, input: unknown): Promise<GoogleDriveSyncRunResult> {

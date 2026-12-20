@@ -164,6 +164,7 @@ export const IPC = {
   GOOGLE_DRIVE_SYNC_STATUS: 'google-drive-sync:status',
   GOOGLE_DRIVE_SYNC_SIGN_IN: 'google-drive-sync:sign-in',
   GOOGLE_DRIVE_SYNC_LIST_FOLDERS: 'google-drive-sync:list-folders',
+  GOOGLE_DRIVE_SYNC_LIST_VAULTS: 'google-drive-sync:list-vaults',
   GOOGLE_DRIVE_SYNC_CONNECT: 'google-drive-sync:connect',
   GOOGLE_DRIVE_SYNC_NOW: 'google-drive-sync:now',
   GOOGLE_DRIVE_SYNC_DISCONNECT: 'google-drive-sync:disconnect',
