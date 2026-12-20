@@ -1,0 +1,432 @@
+import type { CloudSyncContent, CloudSyncRunSummary } from '@zennotes/bridge-contract/cloud-sync'
+import type {
+  GoogleDriveFolder,
+  GoogleDriveSyncConnectInput,
+  GoogleDriveSyncRunResult,
+  GoogleDriveSyncStatus
+} from '@zennotes/bridge-contract/google-drive-sync'
+import type { CloudSyncCoordinator, CloudSyncProgress, CloudSyncRemote } from './cloud-sync-coordinator'
+import {
+  beginGoogleOAuth,
+  createGoogleTokenSource,
+  exchangeGoogleOAuthCode,
+  googleDriveAccount,
+  GoogleOAuthError,
+  parseGoogleOAuthCallback,
+  revokeGoogleToken,
+  GoogleSignInExpiredError,
+  type GoogleOAuthClient,
+  type GoogleOAuthPending
+} from './google-drive-auth'
+import {
+  createGoogleDriveObjectStore,
+  GoogleDriveClient,
+  googleDriveFolderName,
+  GoogleDriveRequestError,
+  listGoogleDriveFolders,
+  type GoogleDriveTokenSource
+} from './google-drive-object-store'
+import {
+  describeS3SyncError,
+  S3SyncHostService,
+  S3SyncInputError,
+  s3VaultIdFor,
+  type S3SyncHostPersistence,
+  type S3SyncHostWords,
+  type S3SyncSecrets,
+  type S3SyncVaultRef,
+  type S3SyncVaultSettings
+} from './s3-sync-host-service'
+import { S3SyncError } from './s3-sync-remote'
+
+/**
+ * Google Drive sync for a local vault, the same on every host. It is S3
+ * sync's host service run over a Drive folder (google-drive-object-store.ts)
+ * with Google sign-in in front, so the engine, its conflict choices and its
+ * first-sync rules are the ones S3 sync already has, and a vault can sync
+ * with a bucket and a Drive folder at once: the host runs one after the
+ * other under one lock, and each brings the other's changes along through
+ * the vault's files. A note changed in both places since the last run is a
+ * conflict in the second run, with the usual choices in Settings.
+ *
+ * Hosts keep Drive's settings, engine state and refresh tokens apart from
+ * S3's (their own file, folder and secret names), so the two never read
+ * each other's records.
+ *
+ * Inside the folder the person picks, Zotly writes one folder, `zotly/`,
+ * holding `vaults/<vault>/` exactly as a bucket would.
+ */
+
+export const GOOGLE_DRIVE_SYNC_PREFIX = 'zotly/'
+const PENDING_LIFETIME_MS = 10 * 60 * 1000
+
+export interface GoogleDriveSyncMeta {
+  version: 1
+  /** The sign-in waiting for Google to send the person back. */
+  pending: (GoogleOAuthPending & { vaultKey: string; root: string }) | null
+  vaults: Record<string, { account: string; folderName: string | null }>
+}
+
+export interface GoogleDriveSyncHostDependencies {
+  /** The build's Google client, or null when this build has none. */
+  oauth: Pick<GoogleOAuthClient, 'clientId' | 'clientSecret'> | null
+  /** Said in Settings when `oauth` is null. */
+  unavailableReason?: string
+  persistence: S3SyncHostPersistence
+  meta: { load(): Promise<unknown>; save(meta: GoogleDriveSyncMeta): Promise<void> }
+  /** The refresh token, per vault. */
+  secrets: S3SyncSecrets
+  createCoordinator(input: {
+    vault: S3SyncVaultRef
+    settings: S3SyncVaultSettings
+    remote: CloudSyncRemote
+    name: string
+    onProgress: (progress: CloudSyncProgress) => void
+  }): CloudSyncCoordinator | Promise<CloudSyncCoordinator>
+  resolveContent?(content: CloudSyncContent): Promise<Uint8Array>
+  fetchImplementation?: typeof fetch
+  syncsElsewhere?(vault: S3SyncVaultRef): Promise<string | null>
+  /** Wraps a run: the host's lock shared with S3 sync goes here. */
+  withRun?(vault: S3SyncVaultRef, run: () => Promise<CloudSyncRunSummary>): Promise<CloudSyncRunSummary>
+  afterChange?(vault: S3SyncVaultRef): Promise<void>
+  words?: S3SyncHostWords
+  now?: () => number
+}
+
+export class GoogleDriveSyncHostService {
+  private readonly inner: S3SyncHostService
+  private readonly tokens = new Map<string, GoogleDriveTokenSource>()
+  private readonly folderNames = new Map<string, string>()
+  private metaCache: GoogleDriveSyncMeta | null = null
+  private metaWrite: Promise<unknown> = Promise.resolve()
+  private readonly now: () => number
+  private readonly device: string
+
+  constructor(private readonly dependencies: GoogleDriveSyncHostDependencies) {
+    this.now = dependencies.now ?? Date.now
+    this.device = dependencies.words?.device ?? 'computer'
+    this.inner = new S3SyncHostService({
+      persistence: dependencies.persistence,
+      secrets: dependencies.secrets,
+      createCoordinator: dependencies.createCoordinator,
+      createStore: (connection) =>
+        createGoogleDriveObjectStore({
+          rootFolderId: connection.bucket,
+          token: this.tokenSource(connection.credentials.secretAccessKey),
+          ...(dependencies.fetchImplementation ? { fetchImplementation: dependencies.fetchImplementation } : {})
+        }),
+      ...(dependencies.resolveContent ? { resolveContent: dependencies.resolveContent } : {}),
+      ...(dependencies.syncsElsewhere ? { syncsElsewhere: dependencies.syncsElsewhere } : {}),
+      ...(dependencies.withRun ? { withRun: dependencies.withRun } : {}),
+      ...(dependencies.afterChange ? { afterChange: dependencies.afterChange } : {}),
+      ...(dependencies.words ? { words: dependencies.words } : {}),
+      ...(dependencies.now ? { now: dependencies.now } : {}),
+      target: {
+        describeError: (error, folderId) => describeGoogleDriveSyncError(error, this.folderNames.get(folderId) ?? null),
+        remoteName: (settings) => `Google Drive (${this.folderNames.get(settings.bucket) ?? 'folder'})`,
+        legacyImport: false,
+        missingSecret: `The Google sign-in is missing from this ${this.device}. Sign in to Google again in Settings.`,
+        notConfigured: 'This vault does not sync with Google Drive.'
+      }
+    })
+  }
+
+  private client(): Pick<GoogleOAuthClient, 'clientId' | 'clientSecret'> {
+    const oauth = this.dependencies.oauth
+    if (!oauth) throw new S3SyncInputError(this.unavailable())
+    return oauth
+  }
+
+  private unavailable(): string {
+    return this.dependencies.unavailableReason ?? 'Google Drive sync is not set up in this build of Zotly.'
+  }
+
+  private tokenSource(refreshToken: string): GoogleDriveTokenSource {
+    let source = this.tokens.get(refreshToken)
+    if (!source) {
+      source = createGoogleTokenSource(this.client(), refreshToken, {
+        ...(this.dependencies.fetchImplementation ? { fetchImplementation: this.dependencies.fetchImplementation } : {})
+      })
+      this.tokens.set(refreshToken, source)
+    }
+    return source
+  }
+
+  private fetcher(): typeof fetch {
+    return this.dependencies.fetchImplementation ?? ((input, init) => fetch(input, init))
+  }
+
+  // --- Status ------------------------------------------------------------
+
+  async status(vault: S3SyncVaultRef): Promise<GoogleDriveSyncStatus> {
+    const meta = await this.readMeta()
+    const record = meta.vaults[vault.key] ?? null
+    const signedIn = !!record && !!(await this.dependencies.secrets.get(vault.key).catch(() => null))
+    if (!this.dependencies.oauth) {
+      return {
+        ...emptyStatus(this.device, this.dependencies.secrets.canStore()),
+        available: false,
+        unavailableReason: this.unavailable()
+      }
+    }
+    const s3 = await this.inner.status(vault)
+    if (s3.bucket && record?.folderName) this.folderNames.set(s3.bucket, record.folderName)
+    return {
+      available: s3.available,
+      unavailableReason: s3.unavailableReason,
+      signedIn,
+      account: record?.account ?? null,
+      configured: s3.configured,
+      folderId: s3.bucket,
+      folderName: record?.folderName ?? null,
+      vaultName: s3.vaultName,
+      signInPending: !!meta.pending && meta.pending.vaultKey === vault.key && meta.pending.expiresAt > this.now(),
+      canStoreSecurely: s3.canStoreSecurely,
+      device: this.device,
+      lastSyncedAt: s3.lastSyncedAt,
+      lastError: s3.lastError,
+      syncing: s3.syncing,
+      progress: s3.progress ?? null,
+      syncingSince: s3.syncingSince ?? null,
+      conflicts: s3.conflicts
+    }
+  }
+
+  async isConfigured(vault: S3SyncVaultRef): Promise<boolean> {
+    return this.dependencies.oauth ? await this.inner.isConfigured(vault) : false
+  }
+
+  // --- Google sign-in ------------------------------------------------------
+
+  /** The Google page to open. The host opens it and hands back what Google sends to `redirectUri`. */
+  async beginSignIn(vault: S3SyncVaultRef, redirectUri: string): Promise<string> {
+    if (!this.dependencies.secrets.canStore()) {
+      throw new S3SyncInputError(`This ${this.device} has no secure place to keep a Google sign-in.`)
+    }
+    const elsewhere = await this.dependencies.syncsElsewhere?.(vault)
+    if (elsewhere) throw new S3SyncInputError(elsewhere)
+    const account = (await this.readMeta()).vaults[vault.key]?.account ?? null
+    const { url, pending } = await beginGoogleOAuth(
+      { ...this.client(), redirectUri },
+      { now: this.now(), lifetimeMs: PENDING_LIFETIME_MS, loginHint: account }
+    )
+    await this.updateMeta((meta) => ({ ...meta, pending: { ...pending, vaultKey: vault.key, root: vault.root } }))
+    return url
+  }
+
+  /**
+   * Finish the sign-in Google sent the person back from. Returns the vault
+   * it was for, or null when the address is not a Drive sign-in this host
+   * is waiting for (another link the app received).
+   */
+  async completeSignIn(callbackUrl: string): Promise<S3SyncVaultRef | null> {
+    const meta = await this.readMeta()
+    const pending = meta.pending
+    let parsedState: string | null = null
+    try {
+      parsedState = new URL(callbackUrl).searchParams.get('state')
+    } catch {
+      return null
+    }
+    if (!pending || !parsedState || parsedState !== pending.state) return null
+    await this.updateMeta((current) => ({ ...current, pending: null }))
+    if (pending.expiresAt <= this.now()) throw new GoogleOAuthError('That Google sign-in took too long. Sign in again.', 'expired')
+    const { code } = parseGoogleOAuthCallback(callbackUrl)
+    const tokens = await exchangeGoogleOAuthCode({ ...this.client(), redirectUri: pending.redirectUri }, pending, code, this.fetcher())
+    const account = await googleDriveAccount(tokens.accessToken, this.fetcher())
+    const vault: S3SyncVaultRef = { key: pending.vaultKey, root: pending.root }
+    const previous = await this.dependencies.secrets.get(vault.key).catch(() => null)
+    const stored = await this.dependencies.secrets.set(vault.key, tokens.refreshToken)
+    if (!stored) throw new S3SyncInputError(`This ${this.device} has no secure place to keep a Google sign-in.`)
+    if (previous && previous !== tokens.refreshToken) {
+      this.tokens.delete(previous)
+      void revokeGoogleToken(previous, this.fetcher())
+    }
+    this.tokens.set(
+      tokens.refreshToken,
+      createGoogleTokenSource(this.client(), tokens.refreshToken, {
+        initial: { accessToken: tokens.accessToken, expiresAt: tokens.expiresAt },
+        ...(this.dependencies.fetchImplementation ? { fetchImplementation: this.dependencies.fetchImplementation } : {})
+      })
+    )
+    this.inner.forgetRemote(vault)
+    await this.updateMeta((current) => ({
+      ...current,
+      vaults: {
+        ...current.vaults,
+        [vault.key]: { account: account.email, folderName: current.vaults[vault.key]?.folderName ?? null }
+      }
+    }))
+    return vault
+  }
+
+  /** Forget a sign-in that never came back (the person closed the page). */
+  async cancelSignIn(): Promise<void> {
+    await this.updateMeta((meta) => ({ ...meta, pending: null }))
+  }
+
+  // --- The folder ----------------------------------------------------------
+
+  async listFolders(vault: S3SyncVaultRef, parentId: unknown): Promise<GoogleDriveFolder[]> {
+    const parent = typeof parentId === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(parentId) ? parentId : 'root'
+    try {
+      return await listGoogleDriveFolders(await this.driveClient(vault), parent)
+    } catch (error) {
+      throw new Error(describeGoogleDriveSyncError(error, null))
+    }
+  }
+
+  async connect(vault: S3SyncVaultRef, raw: unknown): Promise<GoogleDriveSyncRunResult> {
+    const input = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<keyof GoogleDriveSyncConnectInput, unknown>>
+    const folderId = typeof input.folderId === 'string' ? input.folderId.trim() : ''
+    if (!/^[A-Za-z0-9_-]{1,200}$/.test(folderId)) throw new S3SyncInputError('Pick a folder in your Google Drive.')
+    const vaultName = typeof input.vaultName === 'string' ? input.vaultName.trim().slice(0, 80) : ''
+    if (!vaultName) throw new S3SyncInputError('Name the vault in the folder, e.g. Notes.')
+    s3VaultIdFor(vaultName)
+    const record = (await this.readMeta()).vaults[vault.key]
+    if (!record) throw new S3SyncInputError('Sign in to Google first.')
+    const current = await this.inner.status(vault)
+    if (current.configured && current.bucket !== folderId) {
+      // The engine's record is of the old folder: every file in a new one
+      // would read as a change against it.
+      throw new S3SyncInputError('Disconnect Google Drive sync first to pick a different folder.')
+    }
+    let folderName: string | null
+    try {
+      folderName = await googleDriveFolderName(await this.driveClient(vault), folderId)
+    } catch (error) {
+      throw new Error(describeGoogleDriveSyncError(error, null))
+    }
+    if (!folderName) throw new S3SyncInputError('That folder is gone, or this Google account cannot open it.')
+    this.folderNames.set(folderId, folderName)
+    await this.updateMeta((meta) => ({
+      ...meta,
+      vaults: { ...meta.vaults, [vault.key]: { account: record.account, folderName } }
+    }))
+    return await this.inner.connect(vault, {
+      bucket: folderId,
+      region: 'google-drive',
+      endpoint: null,
+      prefix: GOOGLE_DRIVE_SYNC_PREFIX,
+      forcePathStyle: false,
+      accessKeyId: record.account,
+      secretAccessKey: null,
+      vaultName
+    })
+  }
+
+  // --- Sync ----------------------------------------------------------------
+
+  async sync(vault: S3SyncVaultRef): Promise<GoogleDriveSyncRunResult> {
+    this.client()
+    const record = (await this.readMeta()).vaults[vault.key]
+    const status = await this.inner.status(vault)
+    if (status.bucket && record?.folderName) this.folderNames.set(status.bucket, record.folderName)
+    return await this.inner.sync(vault)
+  }
+
+  async resolveConflict(vault: S3SyncVaultRef, conflictId: unknown, choice: unknown): Promise<void> {
+    await this.inner.resolveConflict(vault, conflictId, choice)
+  }
+
+  /** Stop syncing with Drive and sign out here. The folder and the notes here stay as they are. */
+  async disconnect(vault: S3SyncVaultRef): Promise<void> {
+    const token = await this.dependencies.secrets.get(vault.key).catch(() => null)
+    await this.inner.disconnect(vault)
+    await this.dependencies.secrets.delete(vault.key).catch(() => undefined)
+    await this.updateMeta((meta) => {
+      const vaults = { ...meta.vaults }
+      delete vaults[vault.key]
+      return { ...meta, vaults, pending: meta.pending?.vaultKey === vault.key ? null : meta.pending }
+    })
+    if (token) {
+      this.tokens.delete(token)
+      await revokeGoogleToken(token, this.fetcher())
+    }
+  }
+
+  // --- Plumbing ------------------------------------------------------------
+
+  private async driveClient(vault: S3SyncVaultRef): Promise<GoogleDriveClient> {
+    const token = await this.dependencies.secrets.get(vault.key)
+    if (!token) throw new S3SyncInputError('Sign in to Google first.')
+    return new GoogleDriveClient(this.tokenSource(token), {
+      ...(this.dependencies.fetchImplementation ? { fetchImplementation: this.dependencies.fetchImplementation } : {})
+    })
+  }
+
+  private async readMeta(): Promise<GoogleDriveSyncMeta> {
+    if (this.metaCache) return this.metaCache
+    let parsed: unknown = null
+    try {
+      parsed = await this.dependencies.meta.load()
+    } catch {
+      // Damaged: no vault is signed in.
+    }
+    const file = parsed as Partial<GoogleDriveSyncMeta> | null
+    this.metaCache =
+      file && file.version === 1 && file.vaults && typeof file.vaults === 'object'
+        ? { version: 1, pending: file.pending ?? null, vaults: file.vaults }
+        : { version: 1, pending: null, vaults: {} }
+    return this.metaCache
+  }
+
+  private updateMeta(update: (meta: GoogleDriveSyncMeta) => GoogleDriveSyncMeta): Promise<GoogleDriveSyncMeta> {
+    const write = this.metaWrite.catch(() => undefined).then(async () => {
+      const next = update(await this.readMeta())
+      await this.dependencies.meta.save(next)
+      this.metaCache = next
+      return next
+    })
+    this.metaWrite = write
+    return write
+  }
+}
+
+function emptyStatus(device: string, canStoreSecurely: boolean): GoogleDriveSyncStatus {
+  return {
+    available: true,
+    unavailableReason: null,
+    signedIn: false,
+    account: null,
+    configured: false,
+    folderId: null,
+    folderName: null,
+    vaultName: null,
+    signInPending: false,
+    canStoreSecurely,
+    device,
+    lastSyncedAt: null,
+    lastError: null,
+    syncing: false,
+    conflicts: []
+  }
+}
+
+/** What a host shows when it has no Drive sync at all (no vault open, no client). */
+export function unavailableGoogleDriveSyncStatus(reason: string, device = 'device', canStoreSecurely = false): GoogleDriveSyncStatus {
+  return { ...emptyStatus(device, canStoreSecurely), available: false, unavailableReason: reason }
+}
+
+/** Words for the settings page. Never includes tokens. */
+export function describeGoogleDriveSyncError(error: unknown, folderName: string | null): string {
+  const folder = folderName ? `the Drive folder ${folderName}` : 'Google Drive'
+  if (error instanceof S3SyncInputError) return error.message
+  if (error instanceof GoogleSignInExpiredError || error instanceof GoogleOAuthError) return error.message
+  if (error instanceof GoogleDriveRequestError) {
+    if (error.status === 401) return 'Google ended the sign-in for Drive sync. Sign in to Google again in Settings.'
+    if (error.reason === 'storageQuotaExceeded') return 'Your Google Drive is full, so Zotly could not save notes to it.'
+    if (error.reason === 'insufficientPermissions' || error.reason === 'insufficientFilePermissions') {
+      return `This Google account cannot write to ${folder}. Pick a folder you own or can edit.`
+    }
+    if (error.status === 403) return `Google Drive refused the request (${error.reason ?? 'forbidden'}). Sync will try again.`
+    if (error.status === 404) return `${folderName ? `The Drive folder ${folderName}` : 'That Drive folder'} is gone, or this Google account can no longer open it.`
+    return `Google Drive answered with an error (${error.reason ?? error.status}).`
+  }
+  if (error instanceof S3SyncError) return describeS3SyncError(error, folder).replace('with S3', 'with Google Drive')
+  if (error instanceof TypeError) return 'ZenNotes could not reach Google Drive. Check the connection.'
+  if (error instanceof Error && /timed out|connection was lost|network connection/i.test(error.message)) {
+    return 'The connection to Google Drive kept timing out. Sync will try again; a stronger signal or Wi-Fi helps.'
+  }
+  return error instanceof Error ? error.message : String(error)
+}

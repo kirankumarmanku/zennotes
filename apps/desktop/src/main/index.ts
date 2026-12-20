@@ -246,6 +246,9 @@ import {
   setCalendarFeedSecret,
 } from "./secret-store";
 import { S3SyncService } from "./s3-sync/service";
+import { GoogleDriveSyncService } from "./google-drive-sync/service";
+import { SyncTargetLock } from "@zennotes/shared-domain/sync-target-lock";
+import { unavailableGoogleDriveSyncStatus } from "@zennotes/shared-domain/google-drive-sync-host-service";
 import { CalendarFeedsService, type CalendarVaultRef } from "./calendar-feeds";
 import {
   MAC_CALENDAR_SETTINGS_URL,
@@ -3978,9 +3981,46 @@ function getS3SyncService(): S3SyncService {
       (await getCloudSyncService().linkedVault(root).catch(() => null))
         ? "This vault already syncs with ZenNotes Cloud. Unlink it there before syncing it with S3."
         : null,
-    withWindowSync: (root, run) => cloudSyncWindowBarrier.run(root, run),
+    withWindowSync: (root, run) =>
+      syncTargetLock.run(path.resolve(root), () => cloudSyncWindowBarrier.run(root, run)),
   });
   return s3SyncService;
+}
+
+/** S3 and Google Drive runs on one vault go one after the other. */
+const syncTargetLock = new SyncTargetLock();
+let googleDriveSyncService: GoogleDriveSyncService | null = null;
+
+/** The build's Google "Desktop app" client (zotly-mac.yml passes it in). */
+function googleDriveOAuthClient(): { clientId: string; clientSecret: string | null } | null {
+  const clientId = (import.meta.env.MAIN_VITE_ZOTLY_GOOGLE_CLIENT_ID ?? process.env.ZOTLY_GOOGLE_CLIENT_ID ?? "").trim();
+  if (!clientId) return null;
+  const clientSecret = (import.meta.env.MAIN_VITE_ZOTLY_GOOGLE_CLIENT_SECRET ?? process.env.ZOTLY_GOOGLE_CLIENT_SECRET ?? "").trim();
+  return { clientId, clientSecret: clientSecret || null };
+}
+
+/** Google Drive sync for local vaults, alone or beside S3. */
+function getGoogleDriveSyncService(): GoogleDriveSyncService {
+  googleDriveSyncService ??= new GoogleDriveSyncService({
+    storageDirectory: path.join(app.getPath("userData"), "google-drive-sync"),
+    oauth: googleDriveOAuthClient(),
+    openExternal: async (url) => {
+      await shell.openExternal(url);
+    },
+    secrets: {
+      get: (id) => getS3SyncSecret(`google-drive:${id}`),
+      set: (id, secret) => setS3SyncSecret(`google-drive:${id}`, secret),
+      delete: (id) => deleteS3SyncSecret(`google-drive:${id}`),
+      canStore: canStoreS3SecretsSecurely,
+    },
+    syncsElsewhere: async (root) =>
+      (await getCloudSyncService().linkedVault(root).catch(() => null))
+        ? "This vault already syncs with ZenNotes Cloud. Unlink it there before syncing it with Google Drive."
+        : null,
+    withRun: (root, run) =>
+      syncTargetLock.run(path.resolve(root), () => cloudSyncWindowBarrier.run(root, run)),
+  });
+  return googleDriveSyncService;
 }
 
 let calendarFeedsService: CalendarFeedsService | null = null;
@@ -4596,6 +4636,9 @@ function registerIpc(): void {
     if (await getS3SyncService().isConfigured(root)) {
       throw new Error("This vault syncs with S3. Disconnect S3 sync before linking it to ZenNotes Cloud.");
     }
+    if (await getGoogleDriveSyncService().isConfigured(root)) {
+      throw new Error("This vault syncs with Google Drive. Disconnect Google Drive sync before linking it to ZenNotes Cloud.");
+    }
     return root;
   };
   handle(IPC.CLOUD_VAULT_LINK_SET, async (_event, vaultId: string) =>
@@ -4993,6 +5036,35 @@ function registerIpc(): void {
   });
   handle(IPC.S3_SYNC_RESOLVE_CONFLICT, async (_e, conflictId: unknown, choice: unknown) => {
     await getS3SyncService().resolveConflict(requireS3SyncVaultRoot(), conflictId, choice);
+  });
+  // The refresh token goes to the keychain and never comes back out:
+  // status answers only which account signed in.
+  handle(IPC.GOOGLE_DRIVE_SYNC_STATUS, async () => {
+    const found = s3SyncVaultRoot();
+    if ("reason" in found) {
+      return unavailableGoogleDriveSyncStatus(
+        found.reason.replace(/S3 sync/g, "Google Drive sync").replace(/with S3/g, "with Google Drive"),
+        "computer",
+        canStoreS3SecretsSecurely(),
+      );
+    }
+    return await getGoogleDriveSyncService().status(found.root);
+  });
+  handle(IPC.GOOGLE_DRIVE_SYNC_SIGN_IN, async () => {
+    await getGoogleDriveSyncService().signInWithGoogle(requireS3SyncVaultRoot());
+  });
+  handle(IPC.GOOGLE_DRIVE_SYNC_LIST_FOLDERS, async (_e, parentId: unknown) =>
+    await getGoogleDriveSyncService().listFolders(requireS3SyncVaultRoot(), parentId),
+  );
+  handle(IPC.GOOGLE_DRIVE_SYNC_CONNECT, async (_e, input: unknown) =>
+    await getGoogleDriveSyncService().connect(requireS3SyncVaultRoot(), input),
+  );
+  handle(IPC.GOOGLE_DRIVE_SYNC_NOW, async () => await getGoogleDriveSyncService().sync(requireS3SyncVaultRoot()));
+  handle(IPC.GOOGLE_DRIVE_SYNC_DISCONNECT, async () => {
+    await getGoogleDriveSyncService().disconnect(requireS3SyncVaultRoot());
+  });
+  handle(IPC.GOOGLE_DRIVE_SYNC_RESOLVE_CONFLICT, async (_e, conflictId: unknown, choice: unknown) => {
+    await getGoogleDriveSyncService().resolveConflict(requireS3SyncVaultRoot(), conflictId, choice);
   });
   // A feed's address goes in and never comes back out: the list names only
   // the calendar and its host.

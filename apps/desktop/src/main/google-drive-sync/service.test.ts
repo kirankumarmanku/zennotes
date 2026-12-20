@@ -1,0 +1,224 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { createMemoryS3ObjectStore, type S3ObjectStore } from '@zennotes/shared-domain/s3-object-store'
+import { createFakeDrive } from '@zennotes/shared-domain/google-drive-fake'
+import { SyncTargetLock } from '@zennotes/shared-domain/sync-target-lock'
+import type { S3SyncSecrets } from '@zennotes/shared-domain/s3-sync-host-service'
+import { S3SyncService } from '../s3-sync/service'
+import { GoogleDriveSyncService } from './service'
+
+const dirs: string[] = []
+async function tempDir(): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'zn-gdrive-'))
+  dirs.push(dir)
+  return dir
+}
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+})
+
+function memorySecrets(): S3SyncSecrets & { values: Map<string, string> } {
+  const values = new Map<string, string>()
+  return {
+    values,
+    get: async (id) => values.get(id) ?? null,
+    set: async (id, secret) => {
+      values.set(id, secret)
+      return true
+    },
+    delete: async (id) => {
+      values.delete(id)
+    },
+    canStore: () => true
+  }
+}
+
+/** Plays the browser: answers Google's page by sending the person back to the loopback address. */
+function browser(code: string) {
+  const opened: string[] = []
+  return {
+    opened,
+    async openExternal(url: string) {
+      opened.push(url)
+      const page = new URL(url)
+      const back = new URL(page.searchParams.get('redirect_uri')!)
+      back.searchParams.set('code', code)
+      back.searchParams.set('state', page.searchParams.get('state')!)
+      // Not awaited: the real browser answers on its own time.
+      void fetch(back).catch(() => undefined)
+    }
+  }
+}
+
+async function computer(options: {
+  drive?: ReturnType<typeof createFakeDrive>
+  bucket?: S3ObjectStore
+  code?: string
+}) {
+  const root = await tempDir()
+  const lock = new SyncTargetLock()
+  const s3 = options.bucket
+    ? new S3SyncService({
+        storageDirectory: await tempDir(),
+        secrets: memorySecrets(),
+        createStore: () => options.bucket!,
+        withWindowSync: (vaultRoot, run) => lock.run(vaultRoot, run)
+      })
+    : null
+  const google = browser(options.code ?? 'code-1')
+  const driveStorage = await tempDir()
+  const driveSecrets = memorySecrets()
+  const drive = options.drive
+    ? new GoogleDriveSyncService({
+        storageDirectory: driveStorage,
+        secrets: driveSecrets,
+        oauth: { clientId: 'client.apps.googleusercontent.com', clientSecret: 'not-secret' },
+        openExternal: google.openExternal,
+        fetchImplementation: options.drive.fetchImplementation,
+        withRun: (vaultRoot, run) => lock.run(vaultRoot, run)
+      })
+    : null
+  return { root, s3, drive, google, driveStorage, driveSecrets }
+}
+
+const bucketInput = {
+  bucket: 'kiran-notes',
+  region: 'us-east-1',
+  endpoint: null,
+  prefix: 'zotly/',
+  forcePathStyle: false,
+  accessKeyId: 'AKIAEXAMPLEKEY',
+  secretAccessKey: 'secret-for-tests',
+  vaultName: 'Notes'
+}
+
+describe('GoogleDriveSyncService', () => {
+  it('signs in through the loopback page, lists folders and syncs a vault with the picked folder', async () => {
+    const drive = createFakeDrive({ rootId: 'notes-folder' })
+    drive.files.get('notes-folder')!.parents = ['root']
+    const mac = await computer({ drive, code: 'mac' })
+    expect((await mac.drive!.status(mac.root)).signedIn).toBe(false)
+
+    await mac.drive!.signInWithGoogle(mac.root)
+    const page = new URL(mac.google.opened[0])
+    expect(page.searchParams.get('scope')).toBe('https://www.googleapis.com/auth/drive')
+    expect(page.searchParams.get('code_challenge_method')).toBe('S256')
+    expect(page.searchParams.get('access_type')).toBe('offline')
+    const exchange = drive.tokenRequests.find((request) => request.grant_type === 'authorization_code')!
+    expect(exchange.code_verifier).toBeTruthy()
+    expect(exchange.client_secret).toBe('not-secret')
+    const signedIn = await mac.drive!.status(mac.root)
+    expect(signedIn).toMatchObject({ signedIn: true, account: 'kiran@example.com', configured: false })
+
+    expect((await mac.drive!.listFolders(mac.root, 'root')).map((folder) => folder.name)).toEqual(['Picked'])
+
+    await writeFile(path.join(mac.root, 'hello.md'), '# Hello from the Mac\n')
+    const first = await mac.drive!.connect(mac.root, { folderId: 'notes-folder', vaultName: 'Notes' })
+    expect(first.pushed).toBe(1)
+    const status = await mac.drive!.status(mac.root)
+    expect(status).toMatchObject({ configured: true, folderName: 'Picked', vaultName: 'Notes', lastError: null })
+    expect(drive.named('zotly')[0].parents).toEqual(['notes-folder'])
+
+    // A second computer, its own sign-in, the same folder and vault name.
+    const other = await computer({ drive, code: 'other' })
+    await other.drive!.signInWithGoogle(other.root)
+    const second = await other.drive!.connect(other.root, { folderId: 'notes-folder', vaultName: 'Notes' })
+    expect(second.pulled).toBe(1)
+    expect(await readFile(path.join(other.root, 'hello.md'), 'utf8')).toBe('# Hello from the Mac\n')
+  })
+
+  it('refuses a new folder until the old one is disconnected, and signs out on disconnect', async () => {
+    const drive = createFakeDrive({ rootId: 'notes-folder' })
+    const mac = await computer({ drive })
+    await mac.drive!.signInWithGoogle(mac.root)
+    await mac.drive!.connect(mac.root, { folderId: 'notes-folder', vaultName: 'Notes' })
+    await expect(mac.drive!.connect(mac.root, { folderId: 'another', vaultName: 'Notes' })).rejects.toThrow(
+      /Disconnect Google Drive sync first/
+    )
+    await mac.drive!.disconnect(mac.root)
+    expect(await mac.drive!.status(mac.root)).toMatchObject({ signedIn: false, configured: false })
+    expect(drive.revoked.has('refresh-code-1')).toBe(true)
+  })
+
+  it('says the sign-in ended when Google revoked it, instead of failing quietly', async () => {
+    const drive = createFakeDrive({ rootId: 'notes-folder' })
+    const mac = await computer({ drive })
+    await mac.drive!.signInWithGoogle(mac.root)
+    await mac.drive!.connect(mac.root, { folderId: 'notes-folder', vaultName: 'Notes' })
+    drive.revoked.add('refresh-code-1')
+    // A fresh service, as after a restart: no cached access token.
+    const restarted = new GoogleDriveSyncService({
+      storageDirectory: mac.driveStorage,
+      secrets: mac.driveSecrets,
+      oauth: { clientId: 'client.apps.googleusercontent.com', clientSecret: 'not-secret' },
+      openExternal: async () => undefined,
+      fetchImplementation: drive.fetchImplementation
+    })
+    await expect(restarted.sync(mac.root)).rejects.toThrow(/Sign in to Google again/)
+    expect((await restarted.status(mac.root)).lastError).toMatch(/Sign in to Google again/)
+  })
+
+  it('syncs one vault with a bucket and a Drive folder at once, carrying notes between them', async () => {
+    const drive = createFakeDrive({ rootId: 'notes-folder' })
+    const bucket = createMemoryS3ObjectStore()
+    // The Mac syncs with both; a phone only with Drive; an old laptop only with S3.
+    const mac = await computer({ drive, bucket, code: 'mac' })
+    const phone = await computer({ drive, code: 'phone' })
+    const laptop = await computer({ bucket })
+
+    await writeFile(path.join(mac.root, 'plan.md'), 'from the Mac\n')
+    await mac.s3!.save(mac.root, bucketInput)
+    await mac.drive!.signInWithGoogle(mac.root)
+    await mac.drive!.connect(mac.root, { folderId: 'notes-folder', vaultName: 'Notes' })
+
+    await laptop.s3!.save(laptop.root, bucketInput)
+    await phone.drive!.signInWithGoogle(phone.root)
+    await phone.drive!.connect(phone.root, { folderId: 'notes-folder', vaultName: 'Notes' })
+    expect(await readFile(path.join(laptop.root, 'plan.md'), 'utf8')).toBe('from the Mac\n')
+    expect(await readFile(path.join(phone.root, 'plan.md'), 'utf8')).toBe('from the Mac\n')
+
+    // A note written where only S3 reaches gets to the phone through the Mac.
+    await writeFile(path.join(laptop.root, 'laptop.md'), 'from the laptop\n')
+    await laptop.s3!.sync(laptop.root)
+    await Promise.all([mac.s3!.sync(mac.root), mac.drive!.sync(mac.root)])
+    await mac.drive!.sync(mac.root)
+    await phone.drive!.sync(phone.root)
+    expect(await readFile(path.join(phone.root, 'laptop.md'), 'utf8')).toBe('from the laptop\n')
+
+    // And the other way.
+    await writeFile(path.join(phone.root, 'phone.md'), 'from the phone\n')
+    await phone.drive!.sync(phone.root)
+    await mac.drive!.sync(mac.root)
+    await mac.s3!.sync(mac.root)
+    await laptop.s3!.sync(laptop.root)
+    expect(await readFile(path.join(laptop.root, 'phone.md'), 'utf8')).toBe('from the phone\n')
+
+    // The same note edited where only S3 reaches and where only Drive
+    // reaches: the Mac keeps one, and the second run asks which to keep
+    // instead of overwriting either.
+    await writeFile(path.join(laptop.root, 'plan.md'), 'laptop edit\n')
+    await writeFile(path.join(phone.root, 'plan.md'), 'phone edit\n')
+    await laptop.s3!.sync(laptop.root)
+    await phone.drive!.sync(phone.root)
+    await mac.s3!.sync(mac.root)
+    const run = await mac.drive!.sync(mac.root)
+    expect(run.conflicts).toBe(1)
+    expect(await readFile(path.join(mac.root, 'plan.md'), 'utf8')).toBe('laptop edit\n')
+    const conflict = (await mac.drive!.status(mac.root)).conflicts[0]
+    expect(conflict.path).toBe('plan.md')
+    await mac.drive!.resolveConflict(mac.root, conflict.id, 'both')
+    await mac.drive!.sync(mac.root)
+    await mac.s3!.sync(mac.root)
+    await laptop.s3!.sync(laptop.root)
+    await phone.drive!.sync(phone.root)
+    for (const device of [mac, laptop, phone]) {
+      const texts = new Set([
+        await readFile(path.join(device.root, 'plan.md'), 'utf8').catch(() => ''),
+        await readFile(path.join(device.root, 'plan (this computer).md'), 'utf8').catch(() => '')
+      ])
+      expect(texts).toEqual(new Set(['laptop edit\n', 'phone edit\n']))
+    }
+  })
+})

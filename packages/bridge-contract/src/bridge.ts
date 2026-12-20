@@ -1,4 +1,11 @@
 import type { ZenPlatform } from './platform.js'
+import type {
+  GoogleDriveFolder,
+  GoogleDriveSyncConflictChoice,
+  GoogleDriveSyncConnectInput,
+  GoogleDriveSyncRunResult,
+  GoogleDriveSyncStatus
+} from './google-drive-sync.js'
 
 /**
  * A spot in a PDF, in the terms of the viewer's `#page=…&zoom=…` fragment:
@@ -252,6 +259,20 @@ export interface ZenBridge {
   /** Stops syncing this vault and forgets the saved key. The bucket keeps its copy. */
   s3SyncDisconnect?(): Promise<void>
   s3SyncResolveConflict?(conflictId: string, choice: S3SyncConflictChoice): Promise<void>
+  /** Sync this window's local vault with a folder in the person's Google
+   *  Drive, alone or beside S3. A host without it (or a build with no Google
+   *  client id) shows no Drive sync settings. Sign-in opens Google in the
+   *  browser; the host finishes it when Google sends the person back. */
+  googleDriveSyncStatus?(): Promise<GoogleDriveSyncStatus>
+  googleDriveSignIn?(): Promise<void>
+  /** Folders directly inside one ('root' for My Drive), for the picker. */
+  googleDriveListFolders?(parentId: string): Promise<GoogleDriveFolder[]>
+  /** Choose the folder and run the first sync. */
+  googleDriveConnect?(input: GoogleDriveSyncConnectInput): Promise<GoogleDriveSyncRunResult>
+  googleDriveSyncNow?(): Promise<GoogleDriveSyncRunResult>
+  /** Stops syncing with Drive and signs out of Google here. The folder keeps its copy. */
+  googleDriveDisconnect?(): Promise<void>
+  googleDriveResolveConflict?(conflictId: string, choice: GoogleDriveSyncConflictChoice): Promise<void>
   /** The person's calendar feeds (.ics addresses), read-only, for notes on
    *  meetings. A host without them shows no meetings in the calendar panel. */
   calendarFeeds?(): Promise<CalendarFeedSummary[]>

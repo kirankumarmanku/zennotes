@@ -25,6 +25,13 @@ import type {
   S3SyncSettingsInput,
   S3SyncStatus
 } from '@zennotes/bridge-contract/s3-sync'
+import type {
+  GoogleDriveFolder,
+  GoogleDriveSyncConflictChoice,
+  GoogleDriveSyncConnectInput,
+  GoogleDriveSyncRunResult,
+  GoogleDriveSyncStatus
+} from '@zennotes/bridge-contract/google-drive-sync'
 import type { CalendarFeedSummary, CalendarMeetingsResult, CalendarSourcesResult } from '@zennotes/bridge-contract/calendar'
 import type {
   NotionImportProgress,
@@ -374,6 +381,16 @@ const api: ZenBridge = {
   s3SyncDisconnect: (): Promise<void> => ipcRenderer.invoke(IPC.S3_SYNC_DISCONNECT),
   s3SyncResolveConflict: (conflictId: string, choice: S3SyncConflictChoice): Promise<void> =>
     ipcRenderer.invoke(IPC.S3_SYNC_RESOLVE_CONFLICT, conflictId, choice),
+  googleDriveSyncStatus: (): Promise<GoogleDriveSyncStatus> => ipcRenderer.invoke(IPC.GOOGLE_DRIVE_SYNC_STATUS),
+  googleDriveSignIn: (): Promise<void> => ipcRenderer.invoke(IPC.GOOGLE_DRIVE_SYNC_SIGN_IN),
+  googleDriveListFolders: (parentId: string): Promise<GoogleDriveFolder[]> =>
+    ipcRenderer.invoke(IPC.GOOGLE_DRIVE_SYNC_LIST_FOLDERS, parentId),
+  googleDriveConnect: (input: GoogleDriveSyncConnectInput): Promise<GoogleDriveSyncRunResult> =>
+    ipcRenderer.invoke(IPC.GOOGLE_DRIVE_SYNC_CONNECT, input),
+  googleDriveSyncNow: (): Promise<GoogleDriveSyncRunResult> => ipcRenderer.invoke(IPC.GOOGLE_DRIVE_SYNC_NOW),
+  googleDriveDisconnect: (): Promise<void> => ipcRenderer.invoke(IPC.GOOGLE_DRIVE_SYNC_DISCONNECT),
+  googleDriveResolveConflict: (conflictId: string, choice: GoogleDriveSyncConflictChoice): Promise<void> =>
+    ipcRenderer.invoke(IPC.GOOGLE_DRIVE_SYNC_RESOLVE_CONFLICT, conflictId, choice),
   checkForAppUpdatesWithUi: (): Promise<void> =>
     ipcRenderer.invoke(IPC.APP_UPDATER_CHECK_WITH_UI),
   downloadAppUpdate: (): Promise<AppUpdateState> => ipcRenderer.invoke(IPC.APP_UPDATER_DOWNLOAD),

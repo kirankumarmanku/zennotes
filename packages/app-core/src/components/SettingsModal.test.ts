@@ -668,6 +668,12 @@ describe("SettingsModal date note directories", () => {
         hasSecretKey: false, canStoreSecurely: true, lastSyncedAt: null, lastError: null,
         syncing: false, conflicts: [],
       }),
+      // And with a Google Drive folder.
+      googleDriveSyncStatus: vi.fn().mockResolvedValue({
+        available: true, unavailableReason: null, signedIn: false, account: null, configured: false,
+        folderId: null, folderName: null, vaultName: null, signInPending: false, canStoreSecurely: true,
+        lastSyncedAt: null, lastError: null, syncing: false, conflicts: [],
+      }),
       // And it reads calendars for meeting notes.
       calendarFeeds: vi.fn().mockResolvedValue([]),
     });

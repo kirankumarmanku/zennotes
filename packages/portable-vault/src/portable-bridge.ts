@@ -121,6 +121,17 @@ import {
   unavailableMobileS3SyncStatus
 } from './mobile-s3-sync'
 import {
+  connectMobileGoogleDrive,
+  disconnectMobileGoogleDrive,
+  getMobileGoogleDriveSyncStatus,
+  isMobileGoogleDriveSyncConfigured,
+  listMobileGoogleDriveFolders,
+  resolveMobileGoogleDriveConflict,
+  signInMobileGoogleDrive,
+  syncMobileGoogleDriveVault,
+  unavailableMobileGoogleDriveSyncStatus
+} from './mobile-google-drive-sync'
+import {
   addMobileCalendarFeed,
   calendarVaultKey,
   chooseMobileCalendars,
@@ -256,19 +267,42 @@ export const s3BackgroundSyncHost = {
   onVaultChange
 }
 
-/** Background sync for whichever way the open vault syncs: Cloud or S3 (a
- *  vault never does both). Leaving the app finishes a sync either way. */
+/** The same for a vault that syncs with a Google Drive folder. */
+export const googleDriveBackgroundSyncHost = {
+  async ready(): Promise<boolean> {
+    const found = s3SyncVault()
+    if ('reason' in found) return false
+    const status = await getMobileGoogleDriveSyncStatus(found.vault)
+    return status.available && status.configured && status.signedIn
+  },
+  async sync(): Promise<void> {
+    await syncMobileGoogleDriveVault(requireS3SyncVault())
+  },
+  onVaultChange
+}
+
+/** Background sync for whichever ways the open vault syncs: Cloud, or S3
+ *  and Google Drive (one or both; never with Cloud). Leaving the app
+ *  finishes a sync either way. */
 export const openVaultBackgroundSyncHost = {
   async ready(): Promise<boolean> {
     if (await cloudBackgroundSyncHost.ready().catch(() => false)) return true
-    return await s3BackgroundSyncHost.ready().catch(() => false)
+    if (await s3BackgroundSyncHost.ready().catch(() => false)) return true
+    return await googleDriveBackgroundSyncHost.ready().catch(() => false)
   },
   async sync(): Promise<void> {
     if (await cloudBackgroundSyncHost.ready().catch(() => false)) {
       await cloudBackgroundSyncHost.sync()
       return
     }
-    await s3BackgroundSyncHost.sync()
+    let failure: unknown = null
+    if (await s3BackgroundSyncHost.ready().catch(() => false)) {
+      await s3BackgroundSyncHost.sync().catch((error: unknown) => {
+        failure = error
+      })
+    }
+    if (await googleDriveBackgroundSyncHost.ready().catch(() => false)) await googleDriveBackgroundSyncHost.sync()
+    if (failure) throw failure
   },
   onVaultChange
 }
@@ -306,6 +340,9 @@ function requireS3SyncVault(): PortableVault {
 async function refuseCloudForS3Vault(local: PortableVault): Promise<void> {
   if (await isMobileS3SyncConfigured(local)) {
     throw new Error('This vault syncs with S3. Disconnect S3 sync before linking it to ZenNotes Cloud.')
+  }
+  if (await isMobileGoogleDriveSyncConfigured(local)) {
+    throw new Error('This vault syncs with Google Drive. Disconnect Google Drive sync before linking it to ZenNotes Cloud.')
   }
 }
 
@@ -740,6 +777,21 @@ const portableBridge: ZenBridge = {
   s3SyncDisconnect: () => disconnectMobileS3Sync(requireS3SyncVault()),
   s3SyncResolveConflict: (conflictId, choice) =>
     resolveMobileS3SyncConflict(requireS3SyncVault(), conflictId, choice),
+
+  // Google Drive sync with a folder the person picks, alone or beside S3.
+  googleDriveSyncStatus: async () => {
+    const local = s3SyncVault()
+    return 'reason' in local
+      ? unavailableMobileGoogleDriveSyncStatus(local.reason.replace(/S3 sync/g, 'Google Drive sync').replace(/with S3/g, 'with Google Drive'))
+      : getMobileGoogleDriveSyncStatus(local.vault)
+  },
+  googleDriveSignIn: () => signInMobileGoogleDrive(requireS3SyncVault()),
+  googleDriveListFolders: (parentId) => listMobileGoogleDriveFolders(requireS3SyncVault(), parentId),
+  googleDriveConnect: (input) => connectMobileGoogleDrive(requireS3SyncVault(), input),
+  googleDriveSyncNow: () => syncMobileGoogleDriveVault(requireS3SyncVault()),
+  googleDriveDisconnect: () => disconnectMobileGoogleDrive(requireS3SyncVault()),
+  googleDriveResolveConflict: (conflictId, choice) =>
+    resolveMobileGoogleDriveConflict(requireS3SyncVault(), conflictId, choice),
 
   // The person's calendars, read-only, for notes on meetings.
   calendarFeeds: () => listMobileCalendarFeeds(),

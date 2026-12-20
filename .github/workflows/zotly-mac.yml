@@ -152,6 +152,10 @@ jobs:
           ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
           ZOTLY_ARCH: ${{ inputs.arch || 'arm64' }}
+          # Google Drive sync's "Desktop app" OAuth client (docs/how-to/zotly-google-drive-sync.md).
+          # Without the variable the build shows Drive sync as not set up.
+          MAIN_VITE_ZOTLY_GOOGLE_CLIENT_ID: ${{ vars.ZOTLY_GOOGLE_MAC_CLIENT_ID }}
+          MAIN_VITE_ZOTLY_GOOGLE_CLIENT_SECRET: ${{ secrets.ZOTLY_GOOGLE_MAC_CLIENT_SECRET }}
         run: ./tooling/scripts/zotly-mac-release.sh
 
       - name: Remove the App Store Connect key

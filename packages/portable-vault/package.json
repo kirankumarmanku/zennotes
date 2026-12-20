@@ -35,6 +35,7 @@
     "./remote-workspace": "./src/remote-workspace.ts",
     "./memory-fs": "./src/memory-fs.ts",
     "./s3-sync": "./src/mobile-s3-sync.ts",
+    "./google-drive-sync": "./src/mobile-google-drive-sync.ts",
     "./calendar-feeds": "./src/mobile-calendar-feeds.ts",
     "./host-fetch": "./src/host-fetch.ts"
   },

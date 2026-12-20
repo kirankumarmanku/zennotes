@@ -215,6 +215,7 @@ import { laneFieldLabel } from "../lib/kanban-lanes";
 import type { KanbanLaneBy } from "../store";
 import { UnsplashKeySetting } from "./UnsplashKeySetting";
 import { S3SyncSettings, s3SyncSupported } from "./S3SyncSettings";
+import { GoogleDriveSyncSettings, googleDriveSyncSupported } from "./GoogleDriveSyncSettings";
 import { CalendarFeedsSettings, calendarFeedsSettingsSupported } from "./CalendarFeedsSettings";
 import { normalizeApplicationSchemes } from "@shared/application-links";
 import {
@@ -241,6 +242,7 @@ type SettingsCategoryId =
   | "vault"
   | "cloud"
   | "s3"
+  | "google-drive"
   | "calendars"
   | "templates"
   | "mcp"
@@ -345,6 +347,12 @@ const SETTINGS_CATEGORY_ICONS: Record<SettingsCategoryId, JSX.Element> = {
       <path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3" />
     </NavIcon>
   ),
+  "google-drive": (
+    <NavIcon>
+      <path d="M8.5 3h7l6 10.5-3.5 6h-12l-3.5-6z" />
+      <path d="M8.5 3 12 9.5M15.5 3 9 14M2.5 13.5h13" />
+    </NavIcon>
+  ),
   calendars: (
     <NavIcon>
       <rect x="3" y="5" width="18" height="16" rx="2" />
@@ -392,7 +400,7 @@ const SETTINGS_SECTIONS: {
     title: "Editing",
     categoryIds: ["editor", "tasks", "keymaps"],
   },
-  { id: "vault", title: "Vault", categoryIds: ["vault", "cloud", "s3", "calendars", "templates"] },
+  { id: "vault", title: "Vault", categoryIds: ["vault", "cloud", "s3", "google-drive", "calendars", "templates"] },
   { id: "system", title: "System", categoryIds: ["mcp", "cli", "about"] },
 ];
 
@@ -4523,6 +4531,31 @@ export function SettingsModal(): JSX.Element {
             content: (
               <div {...settingsSearchTargetProps("s3-sync")}>
                 <S3SyncSettings localVaultName={vault?.name ?? "Notes"} />
+              </div>
+            ),
+          },
+        ]
+      : []),
+    ...(googleDriveSyncSupported()
+      ? [
+          {
+            id: "google-drive" as const,
+            title: "Google Drive sync",
+            description:
+              "Sync this vault with a folder in your Google Drive, alone or beside S3.",
+            keywords: ["google", "drive", "gdrive", "folder", "sync", "backup"],
+            searchItems: [
+              {
+                id: "google-drive-sync",
+                title: "Google Drive folder sync",
+                description:
+                  "Sign in to Google, pick a folder, sync now, and pick a version when a note changed in two places.",
+                keywords: ["google", "drive", "folder", "sign in", "conflict"],
+              },
+            ],
+            content: (
+              <div {...settingsSearchTargetProps("google-drive-sync")}>
+                <GoogleDriveSyncSettingsWithS3Name localVaultName={vault?.name ?? "Notes"} />
               </div>
             ),
           },
@@ -11419,4 +11452,17 @@ function McpClientRow({
       </div>
     </div>
   );
+}
+
+/** Drive sync's settings, with S3 sync's vault name offered so both targets name the vault alike. */
+function GoogleDriveSyncSettingsWithS3Name({ localVaultName }: { localVaultName: string }): JSX.Element {
+  const [s3Name, setS3Name] = useState<string | null>(null);
+  useEffect(() => {
+    const get = window.zen?.s3SyncStatus;
+    if (!get) return;
+    void get()
+      .then((status) => setS3Name(status.configured ? status.vaultName : null))
+      .catch(() => undefined);
+  }, []);
+  return <GoogleDriveSyncSettings localVaultName={localVaultName} suggestedVaultName={s3Name} />;
 }

@@ -165,6 +165,21 @@ export interface S3SyncHostServiceDependencies {
   timeZone?: string
   words?: S3SyncHostWords
   now?: () => number
+  /**
+   * For a sync target other than an S3 bucket that reuses this service over
+   * its own object store (Google Drive): its sentences for errors, its name
+   * in the engine's conflict copies, and whether to look for the older Zotly
+   * app's notes (only ever in a bucket).
+   */
+  target?: {
+    describeError(error: unknown, label: string): string
+    remoteName(settings: S3SyncVaultSettings): string
+    legacyImport: boolean
+    /** Said when the saved secret (the sign-in) is gone. */
+    missingSecret: string
+    /** Said when this vault has no settings for the target. */
+    notConfigured: string
+  }
 }
 
 const DEFAULT_PREFIX = 'zotly/'
@@ -265,9 +280,17 @@ export class S3SyncHostService {
    * half-set-up vault behind.
    */
   async save(vault: S3SyncVaultRef, raw: unknown): Promise<S3SyncRunResult> {
+    return await this.connect(vault, normalizeS3SyncInput(raw))
+  }
+
+  /**
+   * `save` for input already checked: a target that is not a bucket fills
+   * the fields with its own values (Drive: the folder id as the bucket, the
+   * account as the key id, the refresh token as the saved secret).
+   */
+  async connect(vault: S3SyncVaultRef, input: NormalizedS3SyncInput): Promise<S3SyncRunResult> {
     const elsewhere = await this.dependencies.syncsElsewhere?.(vault)
     if (elsewhere) throw new S3SyncInputError(elsewhere)
-    const input = normalizeS3SyncInput(raw)
     const current = await this.vaultSettings(vault)
     const secretAccessKey = input.secretAccessKey ?? (await this.dependencies.secrets.get(vault.key))
     if (!secretAccessKey) throw new S3SyncInputError('Paste the secret access key for this access key ID.')
@@ -292,7 +315,7 @@ export class S3SyncHostService {
     try {
       await ensureS3SyncVault(store, { prefix: input.prefix, vaultId, name: input.vaultName })
     } catch (error) {
-      throw new Error(describeS3SyncError(error, input.bucket))
+      throw new Error(this.describe(error, input.bucket))
     }
     if (input.secretAccessKey) {
       const stored = await this.dependencies.secrets.set(vault.key, input.secretAccessKey)
@@ -427,7 +450,7 @@ export class S3SyncHostService {
       // Start the next run from the bucket itself, not from what this run
       // had read before it failed.
       this.remotes.delete(vault.key)
-      const message = describeS3SyncError(error, settings.bucket)
+      const message = this.describe(error, settings.bucket)
       await this.recordError(vault, message)
       throw new Error(message)
     } finally {
@@ -479,7 +502,7 @@ export class S3SyncHostService {
         })
       } catch (error) {
         if (error instanceof S3SyncInputError) throw error
-        throw new Error(describeS3SyncError(error, settings.bucket))
+        throw new Error(this.describe(error, settings.bucket))
       } finally {
         await this.dependencies.afterChange?.(vault).catch(() => undefined)
       }
@@ -499,6 +522,15 @@ export class S3SyncHostService {
   }
 
   // --- Plumbing ----------------------------------------------------------
+
+  private describe(error: unknown, label: string): string {
+    return this.dependencies.target ? this.dependencies.target.describeError(error, label) : describeS3SyncError(error, label)
+  }
+
+  /** Drop the kept remote, e.g. after a new sign-in, so the next run reads afresh. */
+  forgetRemote(vault: S3SyncVaultRef): void {
+    this.remotes.delete(vault.key)
+  }
 
   private store(connection: S3SyncConnection): S3ObjectStore {
     if (this.dependencies.createStore) return this.dependencies.createStore(connection)
@@ -526,6 +558,7 @@ export class S3SyncHostService {
     settings: S3SyncVaultSettings
   ): Promise<(S3SyncLegacyImport & { found: boolean }) | null> {
     if (settings.legacyImport || !this.dependencies.vaultFiles) return null
+    if (this.dependencies.target && !this.dependencies.target.legacyImport) return null
     const store = await this.storeFor(vault, settings)
     const at = this.now()
     if (await store.get(s3LegacyImportMarkerKey(settings.prefix, settings.vaultId))) {
@@ -599,7 +632,8 @@ export class S3SyncHostService {
     const secretAccessKey = await this.dependencies.secrets.get(vault.key)
     if (!secretAccessKey) {
       throw new S3SyncInputError(
-        `The secret access key is missing from this ${this.device}. Paste it again in Settings.`
+        this.dependencies.target?.missingSecret ??
+          `The secret access key is missing from this ${this.device}. Paste it again in Settings.`
       )
     }
     return this.store({
@@ -617,7 +651,7 @@ export class S3SyncHostService {
       vault,
       settings,
       remote,
-      name: `S3 (${settings.bucket})`,
+      name: this.dependencies.target?.remoteName(settings) ?? `S3 (${settings.bucket})`,
       onProgress: (progress) => this.progress.set(vault.key, { ...progress })
     })
   }
@@ -632,7 +666,7 @@ export class S3SyncHostService {
 
   private async requireSettings(vault: S3SyncVaultRef): Promise<S3SyncVaultSettings> {
     const settings = await this.vaultSettings(vault)
-    if (!settings) throw new S3SyncInputError('This vault does not sync with S3.')
+    if (!settings) throw new S3SyncInputError(this.dependencies.target?.notConfigured ?? 'This vault does not sync with S3.')
     return settings
   }
 

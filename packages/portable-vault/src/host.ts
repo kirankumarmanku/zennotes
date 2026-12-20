@@ -328,6 +328,12 @@ export interface HostShell {
   /** Opens a page outside the app (Cloud sign-in). Without one the package
    *  calls window.open, which the phones' WebViews hand to the system browser. */
   openExternal?(url: string): Promise<void>
+  /** The build's Google "iOS" OAuth client id, for Google Drive sync. A
+   *  host without one shows Drive sync as not set up in this build. Google
+   *  sends the person back to its reversed id as a URL scheme
+   *  (`com.googleusercontent.apps.<id>:/oauth2redirect`), which the app's
+   *  Info.plist must list. */
+  googleDriveClientId?: string | null
   /** Shares or saves a file the service streams (a backup archive). A
    *  dismissed share sheet resolves; any other failure throws. */
   saveDownload(options: {

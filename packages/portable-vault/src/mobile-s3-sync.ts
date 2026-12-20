@@ -1,5 +1,5 @@
 import type { S3SyncConflictChoice, S3SyncRunResult, S3SyncSettingsInput, S3SyncStatus } from '@zennotes/bridge-contract/s3-sync'
-import { CloudSyncCoordinator, type CloudSyncStateStore } from '@zennotes/shared-domain/cloud-sync-coordinator'
+import { CloudSyncCoordinator, type CloudSyncProgress, type CloudSyncRemote, type CloudSyncStateStore } from '@zennotes/shared-domain/cloud-sync-coordinator'
 import type { CloudSyncState } from '@zennotes/shared-domain/cloud-sync-engine'
 import type { PortableCloudSyncFileSystem } from '@zennotes/shared-domain/cloud-sync-portable-filesystem'
 import type { S3ObjectStore, S3PresignedRequest } from '@zennotes/shared-domain/s3-object-store'
@@ -21,6 +21,10 @@ import { mobileUploadSourceUri } from './mobile-direct-upload'
 import { getMobileCloudVaultLink } from './mobile-cloud-sync'
 import type { PortableVault } from './vault-fs'
 import { randomUUID } from './uuid'
+import { SyncTargetLock } from '@zennotes/shared-domain/sync-target-lock'
+
+/** S3 and Google Drive runs on one vault go one after the other. */
+export const mobileSyncTargetLock = new SyncTargetLock()
 
 /**
  * S3 sync on a phone: the open on-device vault syncs straight with a bucket
@@ -78,6 +82,7 @@ function hostService(): S3SyncHostService {
   service = new S3SyncHostService({
     words: { device: device() },
     fetchImplementation: createHostFetch(),
+    withRun: (vault, run) => mobileSyncTargetLock.run(vault.key, run),
     contentReferences: true,
     uploadSource: nativeUploadSource,
     ...(overrides.createStore ? { createStore: overrides.createStore } : {}),
@@ -269,28 +274,28 @@ export function unavailableMobileS3SyncStatus(reason: string): S3SyncStatus {
 
 // --- Plumbing --------------------------------------------------------------
 
-function statePath(vault: S3SyncVaultRef, vaultId: string): string {
-  return `${STORAGE_ROOT}/states/${vault.key}/${encodeURIComponent(vaultId)}.json`
+function statePath(vault: S3SyncVaultRef, vaultId: string, root = STORAGE_ROOT): string {
+  return `${root}/states/${vault.key}/${encodeURIComponent(vaultId)}.json`
 }
 
 /** Each file's size, time and hash at its last full read, so a run reads
  *  only files that changed since (mobile-s3-scan-cache.ts). */
-function scanCachePath(vault: S3SyncVaultRef, vaultId: string): string {
-  return `${STORAGE_ROOT}/scan-cache/${vault.key}/${encodeURIComponent(vaultId)}.json`
+function scanCachePath(vault: S3SyncVaultRef, vaultId: string, root = STORAGE_ROOT): string {
+  return `${root}/scan-cache/${vault.key}/${encodeURIComponent(vaultId)}.json`
 }
 
-function stateStore(vault: S3SyncVaultRef): CloudSyncStateStore {
+function stateStore(vault: S3SyncVaultRef, root = STORAGE_ROOT): CloudSyncStateStore {
   return {
     async load(vaultId: string): Promise<CloudSyncState | null> {
       // Only a verified absence reads as "no state": HostStorage throws on
       // anything else, so a flaky read never re-runs the first sync and
       // forgets deletions the bucket already acknowledged.
-      const raw = await portableHost().storage.read(statePath(vault, vaultId))
+      const raw = await portableHost().storage.read(statePath(vault, vaultId, root))
       if (raw === null) return null
       return JSON.parse(raw) as CloudSyncState
     },
     async save(state: CloudSyncState): Promise<void> {
-      await portableHost().storage.write(statePath(vault, state.vault_id), JSON.stringify(state))
+      await portableHost().storage.write(statePath(vault, state.vault_id, root), JSON.stringify(state))
     }
   }
 }
@@ -364,4 +369,52 @@ async function fingerprint(value: string): Promise<string> {
     .slice(0, 16)
     .map((byte) => byte.toString(16).padStart(2, '0'))
     .join('')
+}
+
+/**
+ * The pieces Google Drive sync (mobile-google-drive-sync.ts) shares with S3
+ * sync, under its own storage root so the two never read each other's
+ * engine state. Drive's folder signs no links, so files go through the web
+ * view as base64 (S3ScanCachedRepository) rather than by native transfer.
+ */
+export const mobileSyncTargetStorage = {
+  statePath,
+  scanCachePath,
+  stateStore,
+  syncFileSystem,
+  fingerprint,
+  vaultFiles: mobileVaultFiles
+}
+
+export function createMobileScanCachedCoordinator(input: {
+  storageRoot: string
+  vault: S3SyncVaultRef
+  local: PortableVault
+  vaultId: string
+  remote: CloudSyncRemote
+  name: string
+  onProgress: (progress: CloudSyncProgress) => void
+  onRefresher(refresh: () => Promise<void>): void
+}): CloudSyncCoordinator {
+  const { storageRoot, vault, local, vaultId } = input
+  const changes = trackCloudSyncChanges(syncFileSystem(local), () => local.rescan())
+  input.onRefresher(changes.refresh)
+  const states = stateStore(vault, storageRoot)
+  const cache = {
+    loadTracked: () => states.load(vaultId),
+    loadCache: async () => {
+      const raw = await portableHost().storage.read(scanCachePath(vault, vaultId, storageRoot))
+      return raw === null ? null : (JSON.parse(raw) as unknown)
+    },
+    saveCache: (next: Record<string, unknown>) =>
+      portableHost().storage.write(scanCachePath(vault, vaultId, storageRoot), JSON.stringify(next))
+  }
+  return new CloudSyncCoordinator(
+    vaultId,
+    input.remote,
+    new S3ScanCachedRepository(changes.fs, local.fs, cache),
+    states,
+    { itemId: randomUUID, operationId: randomUUID },
+    { remoteName: input.name, serviceName: input.name, pathFits: () => true, onProgress: input.onProgress }
+  )
 }
