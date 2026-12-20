@@ -20,7 +20,8 @@ interface FakeFile {
  * pauses every create until released, so two devices' creates can both land
  * before either checks.
  */
-export function createFakeDrive(options: { rootId?: string } = {}) {
+export function createFakeDrive(options: { rootId?: string; ranges?: boolean } = {}) {
+  const honourRanges = options.ranges ?? true
   const files = new Map<string, FakeFile>()
   const root = options.rootId ?? 'picked'
   files.set(root, { id: root, name: 'Picked', mimeType: GOOGLE_DRIVE_FOLDER_MIME, parents: ['root'], createdTime: new Date(0).toISOString(), body: new Uint8Array(), trashed: false })
@@ -52,7 +53,7 @@ export function createFakeDrive(options: { rootId?: string } = {}) {
   }
 
   function meta(file: FakeFile) {
-    return { id: file.id, name: file.name, mimeType: file.mimeType, createdTime: file.createdTime }
+    return { id: file.id, name: file.name, mimeType: file.mimeType, createdTime: file.createdTime, ...(file.mimeType === GOOGLE_DRIVE_FOLDER_MIME ? {} : { size: String(file.body.byteLength) }) }
   }
 
   async function create(name: string, mimeType: string, parents: string[], body: Uint8Array) {
@@ -102,7 +103,15 @@ export function createFakeDrive(options: { rootId?: string } = {}) {
         return new Response(null, { status: 204 })
       }
       if (!file || file.trashed) return new Response(JSON.stringify({ error: { message: 'File not found', errors: [{ reason: 'notFound' }] } }), { status: 404 })
-      if (url.searchParams.get('alt') === 'media') return new Response(file.body as unknown as ConstructorParameters<typeof Response>[0], { status: 200 })
+      if (url.searchParams.get('alt') === 'media') {
+        const range = (init?.headers as Record<string, string> | undefined)?.Range
+        const m = range?.match(/^bytes=(\d+)-(\d+)$/)
+        if (m && honourRanges) {
+          const part = file.body.slice(Number(m[1]), Number(m[2]) + 1)
+          return new Response(part as unknown as ConstructorParameters<typeof Response>[0], { status: 206 })
+        }
+        return new Response(file.body as unknown as ConstructorParameters<typeof Response>[0], { status: 200 })
+      }
       return new Response(JSON.stringify(meta(file)), { status: 200 })
     }
     if (url.host === 'oauth2.googleapis.com' && url.pathname === '/token') {

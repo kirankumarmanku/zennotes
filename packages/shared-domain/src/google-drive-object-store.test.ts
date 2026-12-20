@@ -88,28 +88,57 @@ describe('Google Drive object store', () => {
     expect(read((await b.get('zotly/log/000000000001.json'))?.body)).toBe(winner)
   })
 
-  it('sends a new blob with one request after one listing, and reads blobs from that listing', async () => {
+  it('packs blobs sent together into one Drive file, and a reader gets each back', async () => {
     const drive = createFakeDrive()
     const store = storeOn(drive)
+    // A loose blob, as builds before packs wrote them.
     await store.put('zotly/vaults/v/blobs/seed', bytes('seed'))
     const fresh = storeOn(drive)
     drive.requests.length = 0
     await Promise.all(
       Array.from({ length: 20 }, (_, i) => fresh.put(`zotly/vaults/v/blobs/b${i}`, bytes(`blob ${i}`), { ifNoneMatch: '*' }))
     )
-    const creates = drive.requests.filter((request) => request.startsWith('POST /upload/'))
-    const lists = drive.requests.filter((request) => request.startsWith('GET /drive/v3/files q=') && request.includes("in parents and trashed = false") && !request.includes('name ='))
-    expect(creates).toHaveLength(20)
-    expect(lists).toHaveLength(1)
+    expect(drive.requests.filter((request) => request.startsWith('POST /upload/'))).toHaveLength(1)
+    expect(drive.named('b0')).toHaveLength(0)
     await expect(fresh.put('zotly/vaults/v/blobs/seed', bytes('seed'), { ifNoneMatch: '*' })).rejects.toBeInstanceOf(
       S3PreconditionFailedError
     )
+    await expect(fresh.put('zotly/vaults/v/blobs/b3', bytes('blob 3'), { ifNoneMatch: '*' })).rejects.toBeInstanceOf(
+      S3PreconditionFailedError
+    )
+
     const reader = storeOn(drive)
-    await reader.get('zotly/vaults/v/blobs/b0')
     drive.requests.length = 0
     const read = await Promise.all(Array.from({ length: 20 }, (_, i) => reader.get(`zotly/vaults/v/blobs/b${i}`)))
-    expect(read.map((found) => read && new TextDecoder().decode(found!.body))).toEqual(Array.from({ length: 20 }, (_, i) => `blob ${i}`))
-    expect(drive.requests.every((request) => request.startsWith('GET /drive/v3/files/'))).toBe(true)
+    expect(read.map((found) => new TextDecoder().decode(found!.body))).toEqual(Array.from({ length: 20 }, (_, i) => `blob ${i}`))
+    expect(new TextDecoder().decode((await reader.get('zotly/vaults/v/blobs/seed'))!.body)).toBe('seed')
+    expect(await reader.get('zotly/vaults/v/blobs/missing')).toBeNull()
+    // Listings and one read of the pack, not one request per blob.
+    expect(drive.requests.filter((request) => request.startsWith('GET /drive/v3/files/')).length).toBeLessThan(4)
+  })
+
+  it('reads a blob from a large pack by range', async () => {
+    const drive = createFakeDrive()
+    const writer = storeOn(drive)
+    const big = new Uint8Array(900 * 1024).fill(7)
+    await Promise.all(
+      Array.from({ length: 10 }, (_, i) => writer.put(`zotly/blobs/big${i}`, big.map((value) => value + i), { ifNoneMatch: '*' }))
+    )
+    const packs = [...drive.files.values()].filter((file) => file.name.endsWith('.zpack'))
+    expect(packs).toHaveLength(1)
+    expect(packs[0].body.byteLength).toBeGreaterThan(8 * 1024 * 1024)
+    const reader = storeOn(drive)
+    const found = await reader.get('zotly/blobs/big9')
+    expect(found!.body.byteLength).toBe(900 * 1024)
+    expect(found!.body[0]).toBe(16)
+    expect((await reader.get('zotly/blobs/big2'))!.body[5]).toBe(9)
+
+    // A server that ignores ranges sends the whole pack; the bytes still come out right.
+    const plain = createFakeDrive({ ranges: false })
+    const writer2 = createGoogleDriveObjectStore({ rootFolderId: plain.root, token: async () => 't', fetchImplementation: plain.fetchImplementation, sleep: async () => undefined })
+    await Promise.all(Array.from({ length: 10 }, (_, i) => writer2.put(`zotly/blobs/big${i}`, big.map((value) => value + i), { ifNoneMatch: '*' })))
+    const reader2 = createGoogleDriveObjectStore({ rootFolderId: plain.root, token: async () => 't', fetchImplementation: plain.fetchImplementation, sleep: async () => undefined })
+    expect((await reader2.get('zotly/blobs/big4'))!.body[0]).toBe(11)
   })
 
   it('backs off when Drive says to slow down, and finishes the writes', async () => {
@@ -132,7 +161,7 @@ describe('Google Drive object store', () => {
       }
     })
     await Promise.all(Array.from({ length: 10 }, (_, i) => store.put(`zotly/blobs/b${i}`, bytes(`${i}`), { ifNoneMatch: '*' })))
-    expect(drive.named('b9')).toHaveLength(1)
+    expect(new TextDecoder().decode((await storeOn(drive).get('zotly/blobs/b9'))!.body)).toBe('9')
     expect(waits.length).toBeGreaterThanOrEqual(5)
     expect(waits.every((ms) => ms > 0)).toBe(true)
   })

@@ -98,6 +98,8 @@ export class GoogleDriveSyncService {
           stateDirectory: stateDirectory(vault),
           vaultId: settings.vaultId,
           remote,
+          // Only changed files are read, several at once; Settings shows the count.
+          scanCache: { onProgress: (done, total) => onProgress({ stage: 'reading', done, total }) },
           coordinator: { remoteName: name, serviceName: name, pathFits: () => true, onProgress }
         })
     })

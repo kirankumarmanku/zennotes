@@ -91,8 +91,44 @@ export class CloudSyncLocalEditConflictError extends Error {
   }
 }
 
+/** What a scan last read of one file, to skip it while it has not changed. */
+export interface DesktopScanCacheEntry {
+  mtimeMs: number
+  size: number
+  sha256: string
+  kind: 'text' | 'binary'
+  media_type: string
+}
+
+/**
+ * A scan that reads only files that changed. Without it every scan reads and
+ * hashes every file in the vault: S3 and Drive sync run every minute, and a
+ * vault in a OneDrive or iCloud folder made each read a download.
+ *
+ *   skip ⇔ (mtime AND size unchanged since the last real read)
+ *          AND (that read's hash equals the synced state's hash)
+ *          AND (the file is in no pending conflict)
+ *
+ * A skipped file's `content.data` throws if anything reads it, so a file
+ * never goes up from bytes nobody read. Files are read several at once.
+ */
+export interface DesktopScanCache {
+  /** The engine state the vault last saved: what each file's hash was agreed as. */
+  loadTracked(): Promise<CloudSyncState | null>
+  load(): Promise<unknown>
+  save(cache: Record<string, DesktopScanCacheEntry>): Promise<void>
+  /** Files read or checked so far, of how many. */
+  onProgress?(done: number, total: number): void
+}
+
+const SCAN_CONCURRENCY = 8
+
 export class DesktopCloudSyncRepository implements CloudSyncRepository {
-  constructor(private readonly root: string, private readonly downloads: DesktopCloudDownloadOptions = {}) {}
+  constructor(
+    private readonly root: string,
+    private readonly downloads: DesktopCloudDownloadOptions = {},
+    private readonly scanCache?: DesktopScanCache
+  ) {}
 
   stageCloudContent(source: CloudSyncDownloadSource): Promise<CloudSyncStagedFile> {
     return stageDesktopCloudContent(source, this, this.downloads)
@@ -258,9 +294,89 @@ export class DesktopCloudSyncRepository implements CloudSyncRepository {
   }
 
   async scan(): Promise<CloudSyncLocalItem[]> {
+    if (this.scanCache) return await this.cachedScan(this.scanCache)
     const items: CloudSyncLocalItem[] = []
     await this.walk(this.root, '', items)
     return items.sort((left, right) => left.path.localeCompare(right.path))
+  }
+
+  private async cachedScan(store: DesktopScanCache): Promise<CloudSyncLocalItem[]> {
+    const files: Array<{ relPath: string; absolutePath: string }> = []
+    await this.listFiles(this.root, '', files)
+    const tracked = trackedShaByPath(await store.loadTracked().catch(() => null))
+    const cache = normalizeDesktopScanCache(await store.load().catch(() => null))
+    const next: Record<string, DesktopScanCacheEntry> = {}
+    const items: Array<CloudSyncLocalItem | null> = new Array(files.length).fill(null)
+    let done = 0
+    const report = () => {
+      try {
+        store.onProgress?.(done, files.length)
+      } catch {
+        // A progress line must never stop a scan.
+      }
+    }
+    report()
+    let nextIndex = 0
+    const worker = async () => {
+      while (nextIndex < files.length) {
+        const index = nextIndex++
+        const { relPath, absolutePath } = files[index]
+        const path = normalizeCloudSyncPath(relPath)
+        let before: Stats
+        try {
+          before = await fs.stat(absolutePath)
+        } catch (error) {
+          // Gone since the listing: the next scan sees it as deleted.
+          if (isMissingFileError(error)) continue
+          throw error
+        }
+        const cached = cache[path]
+        if (
+          cached &&
+          cached.mtimeMs === before.mtimeMs &&
+          cached.size === before.size &&
+          tracked.get(cloudSyncPathKey(path)) === cached.sha256
+        ) {
+          next[path] = cached
+          items[index] = itemFromScanCache(path, cached)
+        } else {
+          const content = await encodeFileContent(relPath, absolutePath)
+          const kind = content.encoding === 'utf8' ? 'text' : 'binary'
+          const after = await fs.stat(absolutePath).catch(() => null)
+          // Only a read the file did not change under can vouch for later scans.
+          if (after && after.mtimeMs === before.mtimeMs && after.size === before.size && content.byte_length === before.size) {
+            next[path] = { mtimeMs: before.mtimeMs, size: before.size, sha256: content.sha256, kind, media_type: content.media_type }
+          }
+          items[index] = { path, kind, content }
+        }
+        done += 1
+        if (done % 50 === 0) report()
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(SCAN_CONCURRENCY, Math.max(1, files.length)) }, worker))
+    report()
+    await store.save(next).catch(() => undefined)
+    return items
+      .filter((item): item is CloudSyncLocalItem => item !== null)
+      .sort((left, right) => left.path.localeCompare(right.path))
+  }
+
+  private async listFiles(
+    absoluteDirectory: string,
+    relativeDirectory: string,
+    out: Array<{ relPath: string; absolutePath: string }>
+  ): Promise<void> {
+    const entries = await fs.readdir(absoluteDirectory, { withFileTypes: true })
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue
+      const relPath = relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name
+      const absolutePath = path.join(absoluteDirectory, entry.name)
+      if (entry.isDirectory() && shouldTraverseCloudSyncDirectory(relPath)) {
+        await this.listFiles(absolutePath, relPath, out)
+      } else if (entry.isFile() && shouldSyncVaultPath(relPath)) {
+        out.push({ relPath, absolutePath })
+      }
+    }
   }
 
   async pendingConflictPaths(): Promise<string[]> {
@@ -691,18 +807,41 @@ export function createDesktopCloudSyncCoordinator(options: {
   stateDirectory: string
   vaultId: string
   remote: CloudSyncRemote
+  /** Skip files that have not changed since the last scan (S3 and Drive sync). */
+  scanCache?: { onProgress?(done: number, total: number): void }
   /** Wraps the folder's repository, for a remote that takes less than Cloud. */
   repository?: (base: DesktopCloudSyncRepository) => CloudSyncRepository
   coordinator?: CloudSyncCoordinatorOptions
   /** How a file's contents are fetched and where they are staged. */
   downloads?: DesktopCloudDownloadOptions
 }): CloudSyncCoordinator {
-  const base = new DesktopCloudSyncRepository(options.root, options.downloads)
+  const states = new DesktopCloudSyncStateStore(options.stateDirectory)
+  const scanCache: DesktopScanCache | undefined = options.scanCache
+    ? {
+        loadTracked: () => states.load(options.vaultId),
+        load: async () => {
+          try {
+            return JSON.parse(await fs.readFile(scanCachePath(options.stateDirectory, options.vaultId), 'utf8')) as unknown
+          } catch {
+            return null
+          }
+        },
+        save: async (cache) => {
+          const target = scanCachePath(options.stateDirectory, options.vaultId)
+          const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`
+          await fs.mkdir(path.dirname(target), { recursive: true })
+          await fs.writeFile(temporary, JSON.stringify(cache), 'utf8')
+          await fs.rename(temporary, target)
+        },
+        ...(options.scanCache.onProgress ? { onProgress: options.scanCache.onProgress } : {})
+      }
+    : undefined
+  const base = new DesktopCloudSyncRepository(options.root, options.downloads, scanCache)
   return new CloudSyncCoordinator(
     options.vaultId,
     options.remote,
     options.repository ? options.repository(base) : base,
-    new DesktopCloudSyncStateStore(options.stateDirectory),
+    states,
     { itemId: randomUUID, operationId: randomUUID },
     options.coordinator
   )
@@ -876,4 +1015,68 @@ function isCloudSyncState(value: unknown, vaultId: string): value is CloudSyncSt
     typeof state.items === 'object' &&
     !Array.isArray(state.items)
   )
+}
+
+function scanCachePath(stateDirectory: string, vaultId: string): string {
+  return path.join(stateDirectory, `scan-cache-${sha256(Buffer.from(vaultId))}.json`)
+}
+
+function normalizeDesktopScanCache(raw: unknown): Record<string, DesktopScanCacheEntry> {
+  if (!raw || typeof raw !== 'object') return {}
+  const out: Record<string, DesktopScanCacheEntry> = {}
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const entry = value as Partial<DesktopScanCacheEntry> | null
+    if (
+      entry &&
+      typeof entry.mtimeMs === 'number' && Number.isFinite(entry.mtimeMs) && entry.mtimeMs > 0 &&
+      typeof entry.size === 'number' && Number.isSafeInteger(entry.size) && entry.size >= 0 &&
+      typeof entry.sha256 === 'string' &&
+      (entry.kind === 'text' || entry.kind === 'binary') &&
+      typeof entry.media_type === 'string'
+    ) {
+      out[key] = entry as DesktopScanCacheEntry
+    }
+  }
+  return out
+}
+
+function itemFromScanCache(path: string, cached: DesktopScanCacheEntry): CloudSyncLocalItem {
+  const content = {
+    encoding: cached.kind === 'text' ? 'utf8' : 'base64',
+    sha256: cached.sha256,
+    byte_length: cached.size,
+    media_type: cached.media_type
+  } as CloudSyncContent
+  Object.defineProperty(content, 'data', {
+    enumerable: true,
+    get(): string {
+      throw new Error(`Sync tried to send ${path} from the scan cache without reading it.`)
+    }
+  })
+  return { path, kind: cached.kind, content }
+}
+
+/** Each tracked path's agreed hash, leaving out anything a pending conflict
+ *  touches (conflict review reads real bytes). */
+function trackedShaByPath(state: CloudSyncState | null): Map<string, string> {
+  const out = new Map<string, string>()
+  if (!state || state.version !== 1 || !state.items) return out
+  for (const item of Object.values(state.items)) {
+    if (item && typeof item.path === 'string' && typeof item.sha256 === 'string') {
+      out.set(cloudSyncPathKey(item.path), item.sha256)
+    }
+  }
+  const paths = new Set<string>()
+  const hashes = new Set<string>()
+  for (const conflict of Object.values(state.pending_conflicts ?? {})) {
+    for (const snapshot of [conflict.base, conflict.local, conflict.cloud]) {
+      if (snapshot?.path) paths.add(cloudSyncPathKey(snapshot.path))
+      if (snapshot?.content?.sha256) hashes.add(snapshot.content.sha256)
+    }
+    for (const conflictPath of conflict.paused_paths ?? []) paths.add(cloudSyncPathKey(conflictPath))
+  }
+  for (const [key, hash] of out) {
+    if (paths.has(key) || hashes.has(hash)) out.delete(key)
+  }
+  return out
 }

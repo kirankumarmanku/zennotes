@@ -137,8 +137,9 @@ export interface CloudSyncRemote {
 
 /** How far a sync run has got moving files, for a "N of M" line. */
 export interface CloudSyncProgress {
-  /** `receiving`: files coming from the remote; `sending`: files going up. */
-  stage: 'receiving' | 'sending'
+  /** `receiving`: files coming from the remote; `sending`: files going up;
+   *  `reading`: the host reading this device's files before a run plans. */
+  stage: 'receiving' | 'sending' | 'reading'
   done: number
   total: number
 }

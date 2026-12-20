@@ -48,6 +48,9 @@ export const S3_SYNC_PROGRESS_POLL_MS = 1_000
 export function s3SyncProgressText(progress: S3SyncProgress | null | undefined): string | null {
   if (!progress || progress.total <= 0) return null
   const count = (n: number) => n.toLocaleString()
+  if (progress.stage === 'reading') {
+    return `Reading files on this device: ${count(progress.done)} of ${count(progress.total)}.`
+  }
   const verb = progress.stage === 'sending' ? 'Sending' : 'Receiving'
   return `${verb} files: ${count(progress.done)} of ${count(progress.total)}.`
 }

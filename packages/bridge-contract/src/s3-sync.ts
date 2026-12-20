@@ -65,9 +65,10 @@ export interface S3SyncStatus {
   syncingSince?: number | null
 }
 
-/** A running sync's file count: `receiving` from the bucket, `sending` to it. */
+/** A running sync's file count: `receiving` from the bucket, `sending` to it,
+ *  `reading` this device's own files first. */
 export interface S3SyncProgress {
-  stage: 'receiving' | 'sending'
+  stage: 'receiving' | 'sending' | 'reading'
   done: number
   total: number
 }

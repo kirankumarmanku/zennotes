@@ -48,10 +48,12 @@ const CREATED_OVERLAP_MS = 5 * 60 * 1000
 const MAX_RETRIES = 7
 const RETRY_BASE_MS = 1_000
 const RETRY_CAP_MS = 32_000
-/** Writes (creates, deletes) Drive takes at once. It throttles a burst of them
- *  per account, so the limit halves on each "slow down" and grows back slowly. */
-const WRITES_START = 10
-const WRITES_MAX = 16
+/** Writes (creates, deletes) at once. Google asks for no more than about 3
+ *  sustained writes a second per account, so sync packs many files into one
+ *  write (below) and keeps few in flight; the limit halves on each "slow
+ *  down" and grows back slowly. */
+const WRITES_START = 3
+const WRITES_MAX = 6
 
 class Gate {
   private active = 0
@@ -121,6 +123,8 @@ export interface GoogleDriveFile {
   name: string
   mimeType: string
   createdTime: string
+  /** Bytes, as Drive reports it (a string); absent for folders. */
+  size?: string
 }
 
 export interface GoogleDriveFolderEntry {
@@ -128,7 +132,7 @@ export interface GoogleDriveFolderEntry {
   name: string
 }
 
-const FILE_FIELDS = 'id,name,mimeType,createdTime'
+const FILE_FIELDS = 'id,name,mimeType,createdTime,size'
 
 /** A Drive query string literal: backslashes and quotes escaped. */
 export function googleDriveQueryLiteral(value: string): string {
@@ -276,6 +280,18 @@ export class GoogleDriveClient {
     return response ? new Uint8Array(await response.arrayBuffer()) : null
   }
 
+  /** Bytes `start` to `end` (inclusive) of a file; the whole file when Drive ignores the range. */
+  async downloadRange(id: string, start: number, end: number): Promise<{ bytes: Uint8Array; whole: boolean } | null> {
+    const params = new URLSearchParams({ alt: 'media', supportsAllDrives: 'true' })
+    const response = await this.request(
+      `${API}/files/${encodeURIComponent(id)}?${params}`,
+      { headers: { Range: `bytes=${start}-${end}` } },
+      true
+    )
+    if (!response) return null
+    return { bytes: new Uint8Array(await response.arrayBuffer()), whole: response.status !== 206 }
+  }
+
   async createFolder(name: string, parent: string): Promise<GoogleDriveFile> {
     const params = new URLSearchParams({ fields: FILE_FIELDS, supportsAllDrives: 'true' })
     return await this.json<GoogleDriveFile>(`${API}/files?${params}`, {
@@ -333,6 +349,83 @@ async function readGoogleError(response: Response): Promise<{ message: string; r
   }
 }
 
+/**
+ * Packs: Google takes about 3 new files a second per account, so a first
+ * sync of thousands of notes as one Drive file each took most of an hour.
+ * New blobs up to PACK_MAX_ITEM go into a pack instead: one Drive file in
+ * `packs/` beside `blobs/`, holding many blobs and a header naming them,
+ * written once like everything else. Puts that arrive together (the remote
+ * sends a batch's blobs at once) share one pack. A reader finds a blob in
+ * `blobs/` (larger files, and what older builds wrote) or in a pack, by the
+ * pack headers it has read.
+ *
+ * Pack layout: `ZPACK001`, a 4-byte big-endian header length, the header as
+ * JSON `{ format: 1, entries: [{ name, offset, length }] }` (offsets from the
+ * end of the header), then the blobs' bytes.
+ */
+const PACK_MAGIC = 'ZPACK001'
+const PACK_MAX_ITEM = 1024 * 1024
+const PACK_MAX_COUNT = 250
+const PACK_MAX_BYTES = 8 * 1024 * 1024
+const PACK_FLUSH_MS = 40
+/** A pack up to this size is read whole once rather than blob by blob. */
+const WHOLE_PACK_MAX = 8 * 1024 * 1024
+const PACK_CACHE_BYTES = 32 * 1024 * 1024
+const PACK_HEADER_PROBE = 64 * 1024
+
+interface PackEntry {
+  packId: string
+  packSize: number
+  offset: number
+  length: number
+}
+
+interface PendingBlob {
+  name: string
+  body: Uint8Array
+  resolve: (etag: { etag: string }) => void
+  reject: (error: unknown) => void
+}
+
+export function encodeGoogleDrivePack(blobs: Array<{ name: string; body: Uint8Array }>): Uint8Array {
+  const entries: Array<{ name: string; offset: number; length: number }> = []
+  let offset = 0
+  for (const blob of blobs) {
+    entries.push({ name: blob.name, offset, length: blob.body.byteLength })
+    offset += blob.body.byteLength
+  }
+  const header = new TextEncoder().encode(JSON.stringify({ format: 1, entries }))
+  const out = new Uint8Array(PACK_MAGIC.length + 4 + header.byteLength + offset)
+  out.set(new TextEncoder().encode(PACK_MAGIC), 0)
+  new DataView(out.buffer).setUint32(PACK_MAGIC.length, header.byteLength)
+  out.set(header, PACK_MAGIC.length + 4)
+  let at = PACK_MAGIC.length + 4 + header.byteLength
+  for (const blob of blobs) {
+    out.set(blob.body, at)
+    at += blob.body.byteLength
+  }
+  return out
+}
+
+/** The header of a pack whose first bytes are `head`, or how many bytes it needs. */
+export function decodeGoogleDrivePackHeader(
+  head: Uint8Array
+): { entries: Array<{ name: string; offset: number; length: number }>; dataStart: number } | { needs: number } {
+  const prefix = PACK_MAGIC.length + 4
+  if (head.byteLength < prefix) return { needs: prefix }
+  if (new TextDecoder().decode(head.subarray(0, PACK_MAGIC.length)) !== PACK_MAGIC) {
+    throw new Error('A Zotly pack in Google Drive is damaged (no pack header).')
+  }
+  const length = new DataView(head.buffer, head.byteOffset, head.byteLength).getUint32(PACK_MAGIC.length)
+  if (head.byteLength < prefix + length) return { needs: prefix + length }
+  const header = JSON.parse(new TextDecoder().decode(head.subarray(prefix, prefix + length))) as {
+    format?: number
+    entries?: Array<{ name: string; offset: number; length: number }>
+  }
+  if (header.format !== 1 || !Array.isArray(header.entries)) throw new Error('A Zotly pack in Google Drive has an unknown format.')
+  return { entries: header.entries, dataStart: prefix + length }
+}
+
 interface FolderIndex {
   /** Name -> the winning file, for names this store has seen. */
   files: Map<string, GoogleDriveFile>
@@ -369,6 +462,197 @@ export function createGoogleDriveObjectStore(options: GoogleDriveObjectStoreOpti
     await pending
     return entry
   }
+
+  // --- Packs ---------------------------------------------------------------
+
+  /** Pack folder path -> what its packs hold, by blob name. */
+  const packIndexes = new Map<string, Map<string, PackEntry>>()
+  /** Pack ids whose header has been read. */
+  const packsRead = new Set<string>()
+  const packRefreshes = new Map<string, Promise<void>>()
+  const packBytes = new Map<string, Promise<Uint8Array | null>>()
+  const packCacheOrder: Array<{ id: string; size: number }> = []
+  let packCacheSize = 0
+  const queues = new Map<string, { blobs: PendingBlob[]; bytes: number; timer: ReturnType<typeof setTimeout> | null }>()
+
+  function packFolderOf(blobFolder: string): string {
+    return blobFolder.replace(/(^|\/)blobs$/, '$1packs')
+  }
+
+  function packIndex(packFolder: string): Map<string, PackEntry> {
+    let found = packIndexes.get(packFolder)
+    if (!found) {
+      found = new Map()
+      packIndexes.set(packFolder, found)
+    }
+    return found
+  }
+
+  async function readPackHeader(file: GoogleDriveFile, into: Map<string, PackEntry>): Promise<void> {
+    if (packsRead.has(file.id)) return
+    const size = Number(file.size ?? 0)
+    let probe = await client.downloadRange(file.id, 0, PACK_HEADER_PROBE - 1)
+    if (!probe) return
+    let decoded = decodeGoogleDrivePackHeader(probe.bytes)
+    if ('needs' in decoded) {
+      probe = await client.downloadRange(file.id, 0, decoded.needs - 1)
+      if (!probe) return
+      decoded = decodeGoogleDrivePackHeader(probe.bytes)
+      if ('needs' in decoded) throw new Error('A Zotly pack in Google Drive is cut short.')
+    }
+    if (probe.whole) rememberPack(file.id, probe.bytes)
+    for (const entry of decoded.entries) {
+      if (!into.has(entry.name)) {
+        into.set(entry.name, { packId: file.id, packSize: size, offset: decoded.dataStart + entry.offset, length: entry.length })
+      }
+    }
+    packsRead.add(file.id)
+  }
+
+  /** Read the headers of packs this store has not seen yet. */
+  async function refreshPacks(packFolder: string): Promise<void> {
+    let pending = packRefreshes.get(packFolder)
+    if (pending) return pending
+    pending = (async () => {
+      const id = await folderId(packFolder, false)
+      if (!id) return
+      const entry = index(id)
+      const base = [`${googleDriveQueryLiteral(id)} in parents`, 'trashed = false']
+      const files =
+        entry.complete && entry.newest
+          ? await client.listAll(
+              [...base, `createdTime > ${googleDriveQueryLiteral(new Date(Date.parse(entry.newest) - CREATED_OVERLAP_MS).toISOString())}`].join(' and ')
+            )
+          : await client.listAll(base.join(' and '))
+      remember(id, files)
+      entry.complete = true
+      const into = packIndex(packFolder)
+      const unread = files.filter((file) => file.mimeType !== GOOGLE_DRIVE_FOLDER_MIME && !packsRead.has(file.id))
+      let next = 0
+      await Promise.all(
+        Array.from({ length: Math.min(8, unread.length) }, async () => {
+          while (next < unread.length) await readPackHeader(unread[next++], into)
+        })
+      )
+    })().finally(() => packRefreshes.delete(packFolder))
+    packRefreshes.set(packFolder, pending)
+    return pending
+  }
+
+  function rememberPack(id: string, bytes: Uint8Array): void {
+    if (bytes.byteLength > WHOLE_PACK_MAX) return
+    packBytes.set(id, Promise.resolve(bytes))
+    packCacheOrder.push({ id, size: bytes.byteLength })
+    packCacheSize += bytes.byteLength
+    while (packCacheSize > PACK_CACHE_BYTES && packCacheOrder.length > 1) {
+      const old = packCacheOrder.shift()!
+      packBytes.delete(old.id)
+      packCacheSize -= old.size
+    }
+  }
+
+  async function readFromPack(entry: PackEntry): Promise<Uint8Array | null> {
+    if (entry.packSize > 0 && entry.packSize <= WHOLE_PACK_MAX) {
+      let whole = packBytes.get(entry.packId)
+      if (!whole) {
+        whole = client.download(entry.packId).then((bytes) => {
+          if (bytes) rememberPack(entry.packId, bytes)
+          else packBytes.delete(entry.packId)
+          return bytes
+        })
+        packBytes.set(entry.packId, whole)
+      }
+      const bytes = await whole
+      return bytes ? bytes.slice(entry.offset, entry.offset + entry.length) : null
+    }
+    const part = await client.downloadRange(entry.packId, entry.offset, entry.offset + entry.length - 1)
+    if (!part) return null
+    return part.whole ? part.bytes.slice(entry.offset, entry.offset + entry.length) : part.bytes
+  }
+
+  async function flushPack(packFolder: string): Promise<void> {
+    const queue = queues.get(packFolder)
+    if (!queue || !queue.blobs.length) return
+    if (queue.timer) clearTimeout(queue.timer)
+    queues.delete(packFolder)
+    const blobs = queue.blobs
+    try {
+      const parent = (await folderId(packFolder, true))!
+      const bytes = encodeGoogleDrivePack(blobs)
+      const name = `${String(Date.now()).padStart(15, '0')}-${Math.random().toString(36).slice(2, 10)}.zpack`
+      const made = await client.createFile(name, parent, bytes, 'application/octet-stream')
+      remember(parent, [made])
+      packsRead.add(made.id)
+      rememberPack(made.id, bytes)
+      const decoded = decodeGoogleDrivePackHeader(bytes) as { entries: Array<{ name: string; offset: number; length: number }>; dataStart: number }
+      const into = packIndex(packFolder)
+      for (const entry of decoded.entries) {
+        into.set(entry.name, { packId: made.id, packSize: bytes.byteLength, offset: decoded.dataStart + entry.offset, length: entry.length })
+      }
+      for (const blob of blobs) blob.resolve({ etag: made.id })
+    } catch (error) {
+      for (const blob of blobs) blob.reject(error)
+    }
+  }
+
+  function enqueue(packFolder: string, name: string, body: Uint8Array): Promise<{ etag: string }> {
+    return new Promise((resolve, reject) => {
+      let queue = queues.get(packFolder)
+      if (!queue) {
+        queue = { blobs: [], bytes: 0, timer: null }
+        queues.set(packFolder, queue)
+      }
+      if (queue.blobs.some((blob) => blob.name === name)) {
+        // The same bytes twice in one batch: one copy in the pack serves both.
+        const twin = queue.blobs.find((blob) => blob.name === name)!
+        const { resolve: first, reject: firstReject } = twin
+        twin.resolve = (etag) => {
+          first(etag)
+          resolve(etag)
+        }
+        twin.reject = (error) => {
+          firstReject(error)
+          reject(error)
+        }
+        return
+      }
+      queue.blobs.push({ name, body, resolve, reject })
+      queue.bytes += body.byteLength
+      if (queue.blobs.length >= PACK_MAX_COUNT || queue.bytes >= PACK_MAX_BYTES) {
+        void flushPack(packFolder)
+      } else if (!queue.timer) {
+        queue.timer = setTimeout(() => void flushPack(packFolder), PACK_FLUSH_MS)
+      }
+    })
+  }
+
+  /** Blob folders whose loose files and packs this store has read once. */
+  const blobFoldersRead = new Map<string, Promise<void>>()
+
+  /**
+   * Whether a blob is already in Drive, loose or in a pack this store knows
+   * of. Drive is read once per folder; after that only what this store saw
+   * or wrote counts, so a blob another device sent meanwhile may go up a
+   * second time, which is harmless (same name, same bytes).
+   */
+  async function blobKnown(folder: string, name: string): Promise<boolean> {
+    let first = blobFoldersRead.get(folder)
+    if (!first) {
+      first = (async () => {
+        const loose = await folderId(folder, false)
+        if (loose) await indexed(loose)
+        await refreshPacks(packFolderOf(folder))
+      })()
+      blobFoldersRead.set(folder, first)
+      first.catch(() => blobFoldersRead.delete(folder))
+    }
+    await first
+    const loose = folders.get(folder)
+    if (loose && index(loose).files.has(name)) return true
+    return packIndex(packFolderOf(folder)).has(name)
+  }
+
+
   /** Folder path (no trailing slash, '' for the root) -> folder id. */
   const folders = new Map<string, string>([['', options.rootFolderId]])
   const folderLookups = new Map<string, Promise<string | null>>()
@@ -496,15 +780,35 @@ export function createGoogleDriveObjectStore(options: GoogleDriveObjectStoreOpti
       folders.clear()
       folders.set('', options.rootFolderId)
       indexes.clear()
+      packIndexes.clear()
+      packsRead.clear()
+      packBytes.clear()
+      packCacheOrder.length = 0
+      packCacheSize = 0
+      blobFoldersRead.clear()
     },
 
     async get(key: string): Promise<S3StoredObject | null> {
       const { folder, name } = split(key)
       if (contentAddressed(key)) {
-        // A first sync reads thousands of these: one listing names them all.
-        const id = await folderId(folder, false)
-        if (!id) return null
-        await indexed(id)
+        // A first sync reads thousands of these: one listing names the loose
+        // ones, and the pack headers name the rest.
+        const loose = await folderId(folder, false)
+        if (loose && (await indexed(loose)).files.has(name)) {
+          // Below, as any file.
+        } else {
+          const packFolder = packFolderOf(folder)
+          let entry = packIndex(packFolder).get(name)
+          if (!entry) {
+            await refreshPacks(packFolder)
+            entry = packIndex(packFolder).get(name)
+          }
+          if (entry) {
+            const bytes = await readFromPack(entry)
+            if (bytes) return { body: bytes, etag: entry.packId }
+          }
+          if (!loose) return null
+        }
       }
       const file = await findFile(folder, name)
       if (!file) return null
@@ -526,18 +830,19 @@ export function createGoogleDriveObjectStore(options: GoogleDriveObjectStoreOpti
         throw new Error('Google Drive sync writes each file once; it cannot replace one in place.')
       }
       const { folder, name } = split(key)
-      const parent = (await folderId(folder, true))!
       const contentType = putOptions.contentType ?? 'application/octet-stream'
       if (putOptions.ifNoneMatch === '*' && contentAddressed(key)) {
+        if (await blobKnown(folder, name)) throw new S3PreconditionFailedError(key)
+        if (body.byteLength <= PACK_MAX_ITEM) return await enqueue(packFolderOf(folder), name, body)
         // The same name holds the same bytes, so a copy another device just
-        // wrote costs a duplicate file at most, never a wrong one: no race
-        // check, one request per new file.
-        const entry = await indexed(parent)
-        if (entry.files.has(name)) throw new S3PreconditionFailedError(key)
+        // wrote costs a duplicate at most, never a wrong one: no race check.
+        // Small blobs share a pack; a large one is its own file.
+        const parent = (await folderId(folder, true))!
         const made = await client.createFile(name, parent, body, contentType)
         remember(parent, [made])
         return { etag: made.id }
       }
+      const parent = (await folderId(folder, true))!
       if (putOptions.ifNoneMatch === '*') {
         const existing = await childrenNamed(parent, name, false)
         if (existing.length) {
