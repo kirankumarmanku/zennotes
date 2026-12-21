@@ -41,9 +41,6 @@ export interface GoogleDriveSyncStatus {
   progress?: S3SyncProgress | null
   syncingSince?: number | null
   conflicts: S3SyncConflictSummary[]
-  /** Other vaults in the same Drive folder. Notes pass only between devices
-   *  that sync the same vault, so Settings warns when this is not empty. */
-  otherVaults?: string[]
 }
 
 /** A vault already in a Drive folder, which another device made. */
@@ -55,6 +52,7 @@ export interface GoogleDriveSyncVault {
 
 export interface GoogleDriveSyncConnectInput {
   folderId: string
-  /** The vault's name inside the folder. Devices that use the same name share it. */
-  vaultName: string
+  /** Names the vault only when this device is the first to sync the folder;
+   *  a folder that already syncs keeps its own vault, whatever this is. */
+  vaultName?: string
 }

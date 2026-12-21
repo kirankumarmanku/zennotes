@@ -57,9 +57,16 @@ which is how Google sends you back to the app after you sign in.
 ## 4. Using it
 
 Settings → Google Drive sync → Sign in with Google. Google opens in your
-browser (Safari on the iPhone). After you allow access, pick a folder, name
-the vault (use the same name on every device, and S3 sync's vault name if the
-vault also syncs with S3), and press Sync with *folder*.
+browser (Safari on the iPhone). After you allow access, pick a folder and
+press Sync with *folder*.
+
+The folder is the vault: every device that picks it syncs the same notes,
+whatever each device calls its vault. `zotly/folder.json` names the one vault
+the folder holds. A folder that already held more than one vault (set up by
+builds before this record) syncs the one changed most recently, and a device
+on another moves to it on its next sync: notes it left unchanged take the
+folder's version, notes it changed are sent, and only a note changed on both
+sides asks you to pick. The other vault stays in the folder untouched.
 
 Inside the folder Zotly keeps one folder named `zotly` with the same change
 log S3 sync writes to a bucket. Notes are not readable files there; open

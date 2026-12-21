@@ -233,6 +233,15 @@ export interface CloudSyncCoordinatorOptions {
   pullOnly?: boolean
   /** Called as files arrive or go up. Never stops a run by throwing. */
   onProgress?: (progress: CloudSyncProgress) => void
+  /**
+   * For a first sync that moves this folder from one remote vault to another
+   * (S3 or Drive sync joining the vault already in a folder): what each path
+   * held, by path key, when it last synced with the vault left behind. A file
+   * still as it was there takes the new vault's version, a file the new vault
+   * holds as it was there is sent as this host's edit, and only a file changed
+   * on both sides waits for a decision. Without it every difference waits.
+   */
+  bootstrapBase?: () => Promise<Map<string, string> | null>
 }
 
 export interface CloudSyncRunResult {
@@ -1793,15 +1802,39 @@ export class CloudSyncCoordinator {
     const localConflicts: CloudSyncLocalConflict[] = []
     let pulled = 0
     const state = manifestState(this.vaultId, manifest.cursor, manifest.items)
+    let base: Map<string, string> | null = null
+    try {
+      base = (await this.options.bootstrapBase?.()) ?? null
+    } catch {
+      base = null
+    }
 
     const needsBytes = (item: CloudSyncManifestItem) =>
       localByPath.get(cloudSyncPathKey(item.path))?.content.sha256 !== item.sha256
     for await (const item of this.bootstrapItems(manifest, needsBytes)) {
       throwIfCloudSyncCancelled(this.remote.downloadSignal)
       const local = localByPath.get(cloudSyncPathKey(item.path))
+      const was = local ? base?.get(cloudSyncPathKey(item.path)) : undefined
+      if (local && was !== undefined && was === item.sha256 && !isCloudSyncVaultSettingsPath(item.path)) {
+        // Edited here since the last sync with the vault left behind, and
+        // untouched in this one: the next pass sends this host's version.
+        continue
+      }
+      const unchangedHere = !!local && was !== undefined && was === local.content.sha256
 
-      if (!local || isCloudSyncVaultSettingsPath(item.path)) {
-        const applied = await this.applyRemoteChange(manifestUpsert(item), undefined)
+      if (!local || unchangedHere || isCloudSyncVaultSettingsPath(item.path)) {
+        const vouched: CloudSyncTrackedItem | undefined = local && unchangedHere
+          ? {
+              item_id: item.item_id,
+              path: local.path,
+              kind: local.kind,
+              revision: item.revision,
+              sha256: local.content.sha256,
+              byte_length: local.content.byte_length,
+              media_type: local.content.media_type
+            }
+          : undefined
+        const applied = await this.applyRemoteChange(manifestUpsert(item), vouched)
         const conflict = applied.conflict
         if (conflict?.code === 'LOCAL_EDIT_CONFLICT') {
           state.pending_conflicts ??= {}

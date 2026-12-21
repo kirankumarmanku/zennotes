@@ -129,7 +129,7 @@ describe('GoogleDriveSyncService', () => {
     expect(await readFile(path.join(other.root, 'hello.md'), 'utf8')).toBe('# Hello from the Mac\n')
   })
 
-  it('warns when the folder holds another device’s vault, and lets a device join it', async () => {
+  it('treats the picked folder as the vault, whatever each device calls its vault', async () => {
     const drive = createFakeDrive({ rootId: 'notes-folder' })
     drive.files.get('notes-folder')!.parents = ['root']
     const mac = await computer({ drive, code: 'mac' })
@@ -137,28 +137,48 @@ describe('GoogleDriveSyncService', () => {
     await writeFile(path.join(mac.root, 'meeting.md'), 'Latest from the Mac\n')
     await mac.drive!.connect(mac.root, { folderId: 'notes-folder', vaultName: 'personal 2' })
 
-    // A second computer starts its own vault in the same folder by mistake.
     const other = await computer({ drive, code: 'other' })
     await other.drive!.signInWithGoogle(other.root)
-    expect(await other.drive!.listVaults(other.root, 'notes-folder')).toMatchObject([{ id: 'personal-2', name: 'personal 2' }])
     await other.drive!.connect(other.root, { folderId: 'notes-folder', vaultName: 'Personal-Zen' })
-    await expect(readFile(path.join(other.root, 'meeting.md'), 'utf8')).rejects.toThrow()
-
-    // Status reads the folder in the background, then names the other vault.
-    let warned: string[] | undefined
-    for (let tries = 0; tries < 50 && !warned?.length; tries++) {
-      warned = (await mac.drive!.status(mac.root)).otherVaults
-      if (!warned?.length) await new Promise((resolve) => setTimeout(resolve, 10))
-    }
-    expect(warned).toEqual(['Personal-Zen'])
-
-    // The second computer rejoins the Mac's vault and gets its notes.
-    await other.drive!.disconnect(other.root)
-    await other.drive!.signInWithGoogle(other.root)
-    const vaults = await other.drive!.listVaults(other.root, 'notes-folder')
-    expect(vaults.map((vault) => vault.id).sort()).toEqual(['personal-2', 'personal-zen'])
-    await other.drive!.connect(other.root, { folderId: 'notes-folder', vaultName: 'personal 2' })
     expect(await readFile(path.join(other.root, 'meeting.md'), 'utf8')).toBe('Latest from the Mac\n')
+    expect(drive.named('vaults')).toHaveLength(1)
+    expect(drive.named('personal-zen')).toHaveLength(0)
+  })
+
+  it('moves a device on another vault in the folder to the folder’s vault, keeping edits on both', async () => {
+    const drive = createFakeDrive({ rootId: 'notes-folder' })
+    drive.files.get('notes-folder')!.parents = ['root']
+    const record = () => drive.named('folder.json')[0]
+    const phone = await computer({ drive, code: 'phone' })
+    await phone.drive!.signInWithGoogle(phone.root)
+    await writeFile(path.join(phone.root, 'meeting.md'), 'v1\n')
+    await writeFile(path.join(phone.root, 'other.md'), 'o1\n')
+    await phone.drive!.connect(phone.root, { folderId: 'notes-folder', vaultName: 'Personal-Zen' })
+
+    // As builds before the folder record left it: the Mac on its own vault.
+    record().body = new TextEncoder().encode(JSON.stringify({ format: 1, vault_id: 'personal-2', name: 'personal-2' }))
+    const mac = await computer({ drive, code: 'mac' })
+    await mac.drive!.signInWithGoogle(mac.root)
+    await writeFile(path.join(mac.root, 'meeting.md'), 'v1\n')
+    await writeFile(path.join(mac.root, 'other.md'), 'o1\n')
+    await mac.drive!.connect(mac.root, { folderId: 'notes-folder', vaultName: 'personal-2' })
+    drive.files.delete(record().id)
+
+    await writeFile(path.join(mac.root, 'meeting.md'), 'v2 from the Mac\n')
+    await writeFile(path.join(phone.root, 'other.md'), 'o2 from the phone\n')
+    await mac.drive!.sync(mac.root)
+    expect(JSON.parse(new TextDecoder().decode(record().body))).toMatchObject({ vault_id: 'personal-2' })
+
+    const moved = await phone.drive!.sync(phone.root)
+    expect(moved.conflicts).toBe(0)
+    expect(await readFile(path.join(phone.root, 'meeting.md'), 'utf8')).toBe('v2 from the Mac\n')
+    expect(await readFile(path.join(phone.root, 'other.md'), 'utf8')).toBe('o2 from the phone\n')
+    expect((await phone.drive!.status(phone.root)).vaultName).toBe('personal-2')
+
+    expect((await mac.drive!.sync(mac.root)).conflicts).toBe(0)
+    expect(await readFile(path.join(mac.root, 'other.md'), 'utf8')).toBe('o2 from the phone\n')
+    // The vault left behind stays as it was.
+    expect(drive.named('personal-zen')).toHaveLength(1)
   })
 
   it('refuses a new folder until the old one is disconnected, and signs out on disconnect', async () => {

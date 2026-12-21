@@ -96,7 +96,7 @@ export class S3SyncService {
           await fs.rm(path.join(storage, vault.key), { recursive: true, force: true })
         }
       },
-      createCoordinator: ({ vault, settings, remote, name, onProgress }) =>
+      createCoordinator: ({ vault, settings, remote, name, onProgress, bootstrapBase }) =>
         createDesktopCloudSyncCoordinator({
           root: vault.root,
           stateDirectory: stateDirectory(vault),
@@ -104,7 +104,7 @@ export class S3SyncService {
           remote,
           // Only changed files are read, several at once; Settings shows the count.
           scanCache: { onProgress: (done, total) => onProgress({ stage: 'reading', done, total }) },
-          coordinator: { remoteName: name, serviceName: name, pathFits: () => true, onProgress }
+          coordinator: { remoteName: name, serviceName: name, pathFits: () => true, onProgress, bootstrapBase }
         })
     })
   }

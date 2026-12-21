@@ -12,6 +12,7 @@ import type {
 } from '@zennotes/bridge-contract/s3-sync'
 import type { CloudSyncCoordinator, CloudSyncProgress, CloudSyncRemote } from './cloud-sync-coordinator'
 import type { CloudSyncState } from './cloud-sync-engine'
+import { cloudSyncPathKey } from './cloud-sync'
 import {
   createS3HttpObjectStore,
   S3PreconditionFailedError,
@@ -84,6 +85,9 @@ export interface S3SyncVaultSettings {
    *  (by this device or, when the bucket says so, another). Absent in files
    *  written before the import existed. */
   legacyImport?: S3SyncLegacyImport | null
+  /** The vault this folder synced with before `moveToVault`, until the first
+   *  run with the new one has used its record to settle what changed where. */
+  previousVaultId?: string | null
 }
 
 export interface S3SyncLegacyImport {
@@ -137,6 +141,9 @@ export interface S3SyncHostServiceDependencies {
     name: string
     /** Pass to the coordinator's `onProgress`, for the settings' "N of M". */
     onProgress: (progress: CloudSyncProgress) => void
+    /** Pass to the coordinator's `bootstrapBase`: after a move to another
+     *  vault, what each path held at the last sync with the old one. */
+    bootstrapBase: () => Promise<Map<string, string> | null>
   }): CloudSyncCoordinator | Promise<CloudSyncCoordinator>
   /** Defaults to signed requests over `fetch` (or `fetchImplementation`).
    *  Tests pass an in-memory bucket. */
@@ -346,6 +353,37 @@ export class S3SyncHostService {
     return await this.sync(vault)
   }
 
+  /**
+   * Point a vault that syncs at another vault in the same bucket or folder,
+   * keeping the record of the old one so the first run with the new one
+   * takes in what changed there and sends what changed here, and asks only
+   * about a file changed on both sides. The old vault stays as it is.
+   */
+  async moveToVault(vault: S3SyncVaultRef, vaultName: string): Promise<void> {
+    const vaultId = s3VaultIdFor(vaultName)
+    await this.exclusive(vault.key, async () => {
+      const current = await this.vaultSettings(vault)
+      if (!current || current.vaultId === vaultId) return
+      const store = await this.storeFor(vault, current)
+      try {
+        await ensureS3SyncVault(store, { prefix: current.prefix, vaultId, name: vaultName })
+      } catch (error) {
+        throw new Error(this.describe(error, current.bucket))
+      }
+      // Keep the oldest record: a move before the first run finished still
+      // settles against the vault this folder last synced in full.
+      const kept = (await this.dependencies.persistence.loadState(vault, current.vaultId).catch(() => null))
+        ? current.vaultId
+        : current.previousVaultId ?? null
+      this.remotes.delete(vault.key)
+      await this.updateSettings(vault, (settings) =>
+        settings
+          ? { ...settings, vaultId, vaultName, previousVaultId: kept, bootstrapConflicts: [], lastError: null }
+          : null
+      )
+    })
+  }
+
   /** Stop syncing this vault. The bucket and the notes here both stay as they are. */
   async disconnect(vault: S3SyncVaultRef): Promise<void> {
     await this.exclusive(vault.key, async () => {
@@ -434,7 +472,13 @@ export class S3SyncHostService {
       }
       await this.updateSettings(vault, (current) =>
         current
-          ? { ...current, lastSyncedAt: this.now(), lastError: null, bootstrapConflicts: result.bootstrapConflicts }
+          ? {
+              ...current,
+              lastSyncedAt: this.now(),
+              lastError: null,
+              bootstrapConflicts: result.bootstrapConflicts,
+              previousVaultId: null
+            }
           : null
       )
       return {
@@ -655,7 +699,15 @@ export class S3SyncHostService {
       settings,
       remote,
       name: this.dependencies.target?.remoteName(settings) ?? `S3 (${settings.bucket})`,
-      onProgress: (progress) => this.progress.set(vault.key, { ...progress })
+      onProgress: (progress) => this.progress.set(vault.key, { ...progress }),
+      bootstrapBase: async () => {
+        if (!settings.previousVaultId) return null
+        const old = await this.dependencies.persistence.loadState(vault, settings.previousVaultId)
+        if (!old) return null
+        const base = new Map<string, string>()
+        for (const item of Object.values(old.items)) base.set(cloudSyncPathKey(item.path), item.sha256)
+        return base
+      }
     })
   }
 

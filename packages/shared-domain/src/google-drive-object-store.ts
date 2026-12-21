@@ -246,6 +246,23 @@ export class GoogleDriveClient {
     return (await response!.json()) as T
   }
 
+  /** The first file the query finds in `orderBy` order, or null. */
+  async first(query: string, orderBy: string): Promise<GoogleDriveFile | null> {
+    const params = new URLSearchParams({
+      q: query,
+      fields: `files(${FILE_FIELDS})`,
+      pageSize: '1',
+      orderBy,
+      spaces: 'drive',
+      supportsAllDrives: 'true',
+      includeItemsFromAllDrives: 'true'
+    })
+    const page = await this.json<{ files?: GoogleDriveFile[] }>(`${API}/files?${params}`)
+    const files = page.files ?? []
+    // Newest first; a server that ignores the order still gives the newest.
+    return files.length ? files.reduce((a, b) => (b.createdTime > a.createdTime ? b : a)) : null
+  }
+
   /** Every file the query finds, across pages. */
   async listAll(query: string, orderBy?: string): Promise<GoogleDriveFile[]> {
     const out: GoogleDriveFile[] = []
@@ -909,6 +926,20 @@ export interface GoogleDriveSyncVaultEntry {
   /** The name the device that made it gave it. */
   name: string
   createdAt: string | null
+  /** When a device last sent changes to it (its newest log entry). */
+  lastChangeAt: string
+}
+
+async function lastChangeIn(client: GoogleDriveClient, vaultFolderId: string, fallback: string): Promise<string> {
+  const logs = await client.listAll(
+    [`${googleDriveQueryLiteral(vaultFolderId)} in parents`, "name = 'log'", 'trashed = false', `mimeType = '${GOOGLE_DRIVE_FOLDER_MIME}'`].join(' and ')
+  )
+  let newest = fallback
+  for (const log of logs) {
+    const entry = await client.first(`${googleDriveQueryLiteral(log.id)} in parents and trashed = false`, 'createdTime desc')
+    if (entry && entry.createdTime > newest) newest = entry.createdTime
+  }
+  return newest
 }
 
 /**
@@ -944,7 +975,12 @@ export async function listGoogleDriveSyncVaults(
     try {
       const info = JSON.parse(new TextDecoder().decode(body)) as { vault_id?: string; name?: string; created_at?: string }
       if (typeof info.vault_id !== 'string' || info.vault_id !== folder.name) continue
-      out.push({ id: info.vault_id, name: typeof info.name === 'string' && info.name ? info.name : info.vault_id, createdAt: info.created_at ?? null })
+      out.push({
+        id: info.vault_id,
+        name: typeof info.name === 'string' && info.name ? info.name : info.vault_id,
+        createdAt: info.created_at ?? null,
+        lastChangeAt: await lastChangeIn(client, folder.id, record.createdTime)
+      })
     } catch {
       // Not a vault Zotly wrote.
     }

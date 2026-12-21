@@ -142,7 +142,7 @@ function hostService(): S3SyncHostService {
       if (!local) throw new Error('Open the vault again to sync it with S3.')
       return mobileVaultFiles(local)
     },
-    createCoordinator({ vault, settings, remote, name, onProgress }) {
+    createCoordinator({ vault, settings, remote, name, onProgress, bootstrapBase }) {
       const local = vaults.get(vault.key)
       if (!local) throw new Error('Open the vault again to sync it with S3.')
       const changes = trackCloudSyncChanges(syncFileSystem(local), () => local.rescan())
@@ -178,7 +178,7 @@ function hostService(): S3SyncHostService {
         repository,
         states,
         { itemId: randomUUID, operationId: randomUUID },
-        { remoteName: name, serviceName: name, pathFits: () => true, onProgress }
+        { remoteName: name, serviceName: name, pathFits: () => true, onProgress, bootstrapBase }
       )
     }
   })
@@ -394,6 +394,7 @@ export function createMobileScanCachedCoordinator(input: {
   remote: CloudSyncRemote
   name: string
   onProgress: (progress: CloudSyncProgress) => void
+  bootstrapBase?: () => Promise<Map<string, string> | null>
   onRefresher(refresh: () => Promise<void>): void
 }): CloudSyncCoordinator {
   const { storageRoot, vault, local, vaultId } = input
@@ -415,6 +416,12 @@ export function createMobileScanCachedCoordinator(input: {
     new S3ScanCachedRepository(changes.fs, local.fs, cache),
     states,
     { itemId: randomUUID, operationId: randomUUID },
-    { remoteName: input.name, serviceName: input.name, pathFits: () => true, onProgress: input.onProgress }
+    {
+      remoteName: input.name,
+      serviceName: input.name,
+      pathFits: () => true,
+      onProgress: input.onProgress,
+      ...(input.bootstrapBase ? { bootstrapBase: input.bootstrapBase } : {})
+    }
   )
 }

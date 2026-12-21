@@ -164,7 +164,7 @@ function hostService(): GoogleDriveSyncHostService {
     async afterChange(vault) {
       await refreshers.get(vault.key)?.()
     },
-    createCoordinator({ vault, settings, remote, name, onProgress }) {
+    createCoordinator({ vault, settings, remote, name, onProgress, bootstrapBase }) {
       const local = vaults.get(vault.key)
       if (!local) throw new Error('Open the vault again to sync it with Google Drive.')
       return createMobileScanCachedCoordinator({
@@ -175,6 +175,7 @@ function hostService(): GoogleDriveSyncHostService {
         remote,
         name,
         onProgress,
+        bootstrapBase,
         onRefresher: (refresh) => refreshers.set(vault.key, refresh)
       })
     }

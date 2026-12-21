@@ -40,6 +40,15 @@ import {
   type S3SyncVaultSettings
 } from './s3-sync-host-service'
 import { S3SyncError } from './s3-sync-remote'
+import { S3PreconditionFailedError } from './s3-object-store'
+
+function safeVaultId(name: string): string | null {
+  try {
+    return s3VaultIdFor(name)
+  } catch {
+    return null
+  }
+}
 
 /**
  * Google Drive sync for a local vault, the same on every host. It is S3
@@ -57,13 +66,21 @@ import { S3SyncError } from './s3-sync-remote'
  *
  * Inside the folder the person picks, Zotly writes one folder, `zotly/`,
  * holding `vaults/<vault>/` exactly as a bucket would.
+ *
+ * The picked folder is the vault: every device that picks it syncs the same
+ * notes, whatever each calls its vault. `zotly/folder.json` names the one
+ * vault the folder syncs; the first device to pick an empty folder writes
+ * it. A folder that already held more than one vault (from before this
+ * record) gets the one most recently changed, and a device still on another
+ * moves to it on its next run, keeping its own edits (`moveToVault`).
  */
 
 export const GOOGLE_DRIVE_SYNC_PREFIX = 'zotly/'
 /** Blobs a Drive sync hands the store at once: a whole batch, so they share
  *  one pack. The store's own gates keep Drive requests to 16 at a time. */
 export const GOOGLE_DRIVE_SYNC_CONCURRENCY = 128
-const FOLDER_VAULTS_TTL_MS = 5 * 60 * 1000
+/** Names the vault a picked folder syncs (see the class's notes). */
+const FOLDER_RECORD_KEY = 'zotly/folder.json'
 const PENDING_LIFETIME_MS = 10 * 60 * 1000
 
 export interface GoogleDriveSyncMeta {
@@ -88,6 +105,7 @@ export interface GoogleDriveSyncHostDependencies {
     remote: CloudSyncRemote
     name: string
     onProgress: (progress: CloudSyncProgress) => void
+    bootstrapBase: () => Promise<Map<string, string> | null>
   }): CloudSyncCoordinator | Promise<CloudSyncCoordinator>
   resolveContent?(content: CloudSyncContent): Promise<Uint8Array>
   fetchImplementation?: typeof fetch
@@ -103,8 +121,6 @@ export class GoogleDriveSyncHostService {
   private readonly inner: S3SyncHostService
   private readonly tokens = new Map<string, GoogleDriveTokenSource>()
   private readonly folderNames = new Map<string, string>()
-  /** Folder id -> the vaults in it, read at most every few minutes for status. */
-  private readonly folderVaults = new Map<string, { at: number; loading: boolean; vaults: GoogleDriveSyncVault[] | null }>()
   private metaCache: GoogleDriveSyncMeta | null = null
   private metaWrite: Promise<unknown> = Promise.resolve()
   private readonly now: () => number
@@ -199,39 +215,8 @@ export class GoogleDriveSyncHostService {
       syncing: s3.syncing,
       progress: s3.progress ?? null,
       syncingSince: s3.syncingSince ?? null,
-      conflicts: s3.conflicts,
-      otherVaults: s3.configured && s3.bucket && signedIn ? this.otherVaults(vault, s3.bucket, s3.vaultName) : []
+      conflicts: s3.conflicts
     }
-  }
-
-  /**
-   * Names of the folder's vaults other than this one. Status never waits on
-   * Drive for this: the first call starts the read and the next status shows it.
-   */
-  private otherVaults(vault: S3SyncVaultRef, folderId: string, vaultName: string | null): string[] {
-    let ownId: string | null = null
-    try {
-      ownId = vaultName ? s3VaultIdFor(vaultName) : null
-    } catch {
-      ownId = null
-    }
-    const cached = this.folderVaults.get(folderId)
-    if (!cached || (!cached.loading && this.now() - cached.at > FOLDER_VAULTS_TTL_MS)) {
-      const entry = { at: this.now(), loading: true, vaults: (cached?.vaults ?? null) as GoogleDriveSyncVault[] | null }
-      this.folderVaults.set(folderId, entry)
-      void this.driveClient(vault)
-        .then((client) => listGoogleDriveSyncVaults(client, folderId, GOOGLE_DRIVE_SYNC_PREFIX))
-        .then((vaults) => {
-          entry.vaults = vaults
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          entry.loading = false
-          entry.at = this.now()
-        })
-    }
-    const vaults = this.folderVaults.get(folderId)?.vaults ?? []
-    return vaults.filter((entry) => entry.id !== ownId).map((entry) => entry.name)
   }
 
   /** The sync vaults already in a folder, for joining one another device made. */
@@ -240,7 +225,6 @@ export class GoogleDriveSyncHostService {
     if (!id || id === 'root') return []
     try {
       const vaults = await listGoogleDriveSyncVaults(await this.driveClient(vault), id, GOOGLE_DRIVE_SYNC_PREFIX)
-      this.folderVaults.set(id, { at: this.now(), loading: false, vaults })
       return vaults
     } catch (error) {
       throw new Error(describeGoogleDriveSyncError(error, null))
@@ -335,9 +319,9 @@ export class GoogleDriveSyncHostService {
     const input = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<keyof GoogleDriveSyncConnectInput, unknown>>
     const folderId = typeof input.folderId === 'string' ? input.folderId.trim() : ''
     if (!/^[A-Za-z0-9_-]{1,200}$/.test(folderId)) throw new S3SyncInputError('Pick a folder in your Google Drive.')
-    const vaultName = typeof input.vaultName === 'string' ? input.vaultName.trim().slice(0, 80) : ''
-    if (!vaultName) throw new S3SyncInputError('Name the vault in the folder, e.g. Notes.')
-    s3VaultIdFor(vaultName)
+    // Only a name for a vault this device starts in an empty folder; a folder
+    // that already syncs keeps its own vault, whatever this one is called.
+    const localName = typeof input.vaultName === 'string' ? input.vaultName.trim().slice(0, 80) : ''
     const record = (await this.readMeta()).vaults[vault.key]
     if (!record) throw new S3SyncInputError('Sign in to Google first.')
     const current = await this.inner.status(vault)
@@ -354,11 +338,20 @@ export class GoogleDriveSyncHostService {
     }
     if (!folderName) throw new S3SyncInputError('That folder is gone, or this Google account cannot open it.')
     this.folderNames.set(folderId, folderName)
-    this.folderVaults.delete(folderId)
+    let vaultName: string
+    try {
+      vaultName = await this.folderVaultName(vault, folderId, localName || folderName)
+    } catch (error) {
+      throw new Error(describeGoogleDriveSyncError(error, folderName))
+    }
     await this.updateMeta((meta) => ({
       ...meta,
       vaults: { ...meta.vaults, [vault.key]: { account: record.account, folderName } }
     }))
+    if (current.configured && current.vaultName !== null && s3VaultIdFor(current.vaultName) !== s3VaultIdFor(vaultName)) {
+      await this.inner.moveToVault(vault, vaultName)
+      return await this.inner.sync(vault)
+    }
     return await this.inner.connect(vault, {
       bucket: folderId,
       region: 'google-drive',
@@ -378,7 +371,73 @@ export class GoogleDriveSyncHostService {
     const record = (await this.readMeta()).vaults[vault.key]
     const status = await this.inner.status(vault)
     if (status.bucket && record?.folderName) this.folderNames.set(status.bucket, record.folderName)
+    if (status.configured && status.bucket && status.vaultName) {
+      // A device set up before the folder named its vault, or on another
+      // vault in it, moves to the folder's own before this run.
+      let vaultName: string | null = null
+      try {
+        vaultName = await this.folderVaultName(vault, status.bucket, status.vaultName)
+      } catch {
+        vaultName = null // Drive unreachable: the run itself says why.
+      }
+      if (vaultName && s3VaultIdFor(vaultName) !== s3VaultIdFor(status.vaultName)) {
+        await this.inner.moveToVault(vault, vaultName)
+      }
+    }
     return await this.inner.sync(vault)
+  }
+
+  /**
+   * The name of the vault the folder syncs: the one `zotly/folder.json`
+   * names, or (first time) the vault already there that changed last, or a
+   * new one named `fallback`, written down so every device agrees.
+   */
+  private async folderVaultName(vault: S3SyncVaultRef, folderId: string, fallback: string): Promise<string> {
+    const token = await this.dependencies.secrets.get(vault.key)
+    if (!token) throw new S3SyncInputError('Sign in to Google first.')
+    const store = createGoogleDriveObjectStore({
+      rootFolderId: folderId,
+      token: this.tokenSource(token),
+      ...(this.dependencies.fetchImplementation ? { fetchImplementation: this.dependencies.fetchImplementation } : {})
+    })
+    const read = async (): Promise<string | null> => {
+      const found = await store.get(FOLDER_RECORD_KEY)
+      if (!found) return null
+      try {
+        const record = JSON.parse(new TextDecoder().decode(found.body)) as { vault_id?: unknown; name?: unknown }
+        if (typeof record.vault_id !== 'string') return null
+        const name = typeof record.name === 'string' ? record.name : record.vault_id
+        return safeVaultId(name) === record.vault_id ? name : safeVaultId(record.vault_id) === record.vault_id ? record.vault_id : null
+      } catch {
+        return null
+      }
+    }
+    // Read on every run, not kept: a run is the time to notice that the
+    // folder's record names another vault than this device syncs.
+    const remember = (name: string): string => name
+    const named = await read()
+    if (named) return remember(named)
+    const existing = await listGoogleDriveSyncVaults(await this.driveClient(vault), folderId, GOOGLE_DRIVE_SYNC_PREFIX)
+    const newest = existing.reduce<(typeof existing)[number] | null>(
+      (best, entry) => (!best || entry.lastChangeAt > best.lastChangeAt ? entry : best),
+      null
+    )
+    const name = newest
+      ? safeVaultId(newest.name) === newest.id ? newest.name : newest.id
+      : safeVaultId(fallback) ? fallback : 'Notes'
+    const body = new TextEncoder().encode(
+      JSON.stringify({ format: 1, vault_id: s3VaultIdFor(name), name, created_at: new Date(this.now()).toISOString() })
+    )
+    try {
+      await store.put(FOLDER_RECORD_KEY, body, { ifNoneMatch: '*' })
+    } catch (error) {
+      // Another device wrote it first: go by its choice.
+      if (!(error instanceof S3PreconditionFailedError)) throw error
+      const theirs = await read()
+      if (theirs) return remember(theirs)
+      return name
+    }
+    return remember(name)
   }
 
   async resolveConflict(vault: S3SyncVaultRef, conflictId: unknown, choice: unknown): Promise<void> {
