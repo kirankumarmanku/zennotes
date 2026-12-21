@@ -22,7 +22,9 @@ import {
 import {
   createGoogleDriveObjectStore,
   GoogleDriveClient,
+  GOOGLE_DRIVE_FOLDER_MIME,
   googleDriveFolderName,
+  googleDriveQueryLiteral,
   GoogleDriveRequestError,
   listGoogleDriveFolders,
   listGoogleDriveSyncVaults,
@@ -121,6 +123,8 @@ export class GoogleDriveSyncHostService {
   private readonly inner: S3SyncHostService
   private readonly tokens = new Map<string, GoogleDriveTokenSource>()
   private readonly folderNames = new Map<string, string>()
+  /** Picked folder id -> the id of the "zotly" folder in it at the last look. */
+  private readonly dataFolders = new Map<string, string | null>()
   private metaCache: GoogleDriveSyncMeta | null = null
   private metaWrite: Promise<unknown> = Promise.resolve()
   private readonly now: () => number
@@ -415,6 +419,21 @@ export class GoogleDriveSyncHostService {
     // Read on every run, not kept: a run is the time to notice that the
     // folder's record names another vault than this device syncs.
     const remember = (name: string): string => name
+    // Zotly's folder moved away or made again (a backup moved by hand): the
+    // kept remote still knows the old folder's ids, so read afresh.
+    const dataFolder =
+      (
+        await (await this.driveClient(vault)).listAll(
+          [
+            `${googleDriveQueryLiteral(folderId)} in parents`,
+            `name = ${googleDriveQueryLiteral(GOOGLE_DRIVE_SYNC_PREFIX.replace(/\/$/, ''))}`,
+            'trashed = false',
+            `mimeType = '${GOOGLE_DRIVE_FOLDER_MIME}'`
+          ].join(' and ')
+        )
+      ).sort((a, b) => (a.createdTime < b.createdTime ? -1 : a.createdTime > b.createdTime ? 1 : a.id < b.id ? -1 : 1))[0]?.id ?? null
+    if (this.dataFolders.has(folderId) && this.dataFolders.get(folderId) !== dataFolder) this.inner.forgetRemote(vault)
+    this.dataFolders.set(folderId, dataFolder)
     const named = await read()
     if (named) return remember(named)
     const existing = await listGoogleDriveSyncVaults(await this.driveClient(vault), folderId, GOOGLE_DRIVE_SYNC_PREFIX)

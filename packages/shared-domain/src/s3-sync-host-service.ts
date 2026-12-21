@@ -10,7 +10,12 @@ import type {
   S3SyncSettingsInput,
   S3SyncStatus
 } from '@zennotes/bridge-contract/s3-sync'
-import type { CloudSyncCoordinator, CloudSyncProgress, CloudSyncRemote } from './cloud-sync-coordinator'
+import type {
+  CloudSyncBootstrapBase,
+  CloudSyncCoordinator,
+  CloudSyncProgress,
+  CloudSyncRemote
+} from './cloud-sync-coordinator'
 import type { CloudSyncState } from './cloud-sync-engine'
 import { cloudSyncPathKey } from './cloud-sync'
 import {
@@ -88,6 +93,9 @@ export interface S3SyncVaultSettings {
   /** The vault this folder synced with before `moveToVault`, until the first
    *  run with the new one has used its record to settle what changed where. */
   previousVaultId?: string | null
+  /** The `created_at` of the vault.json this device last synced with: one
+   *  made again later (the vault emptied or moved by hand) is a new vault. */
+  vaultCreatedAt?: string | null
 }
 
 export interface S3SyncLegacyImport {
@@ -143,7 +151,7 @@ export interface S3SyncHostServiceDependencies {
     onProgress: (progress: CloudSyncProgress) => void
     /** Pass to the coordinator's `bootstrapBase`: after a move to another
      *  vault, what each path held at the last sync with the old one. */
-    bootstrapBase: () => Promise<Map<string, string> | null>
+    bootstrapBase: () => Promise<CloudSyncBootstrapBase | null>
   }): CloudSyncCoordinator | Promise<CloudSyncCoordinator>
   /** Defaults to signed requests over `fetch` (or `fetchImplementation`).
    *  Tests pass an in-memory bucket. */
@@ -212,6 +220,8 @@ export class S3SyncHostService {
   private readonly progress = new Map<string, CloudSyncProgress>()
   private readonly started = new Map<string, number>()
   private readonly imported = new Map<string, S3SyncLegacyImport>()
+  /** Vaults whose remote vault was made again since this device's last run. */
+  private readonly replaced = new Set<string>()
   /**
    * Each vault's remote, kept between runs while its bucket settings and key
    * stay the same. A new remote reads the bucket's latest snapshot (the whole
@@ -378,7 +388,15 @@ export class S3SyncHostService {
       this.remotes.delete(vault.key)
       await this.updateSettings(vault, (settings) =>
         settings
-          ? { ...settings, vaultId, vaultName, previousVaultId: kept, bootstrapConflicts: [], lastError: null }
+          ? {
+              ...settings,
+              vaultId,
+              vaultName,
+              previousVaultId: kept,
+              vaultCreatedAt: null,
+              bootstrapConflicts: [],
+              lastError: null
+            }
           : null
       )
     })
@@ -444,8 +462,48 @@ export class S3SyncHostService {
       // fails the run like a bucket error does, so its reason replaces the
       // last good sync's time in Settings instead of leaving that time up
       // as if nothing were wrong.
+      // A vault emptied or moved away by hand gets its vault.json back, so
+      // other devices find it again; the engine itself then sends this
+      // device's notes back up rather than reading the empty vault as deletes.
+      const fresh = await this.storeFor(vault, settings)
+      const found = await fresh.get(`${settings.prefix}vaults/${settings.vaultId}/vault.json`)
+      let createdAt: string | null = null
+      if (found) {
+        try {
+          createdAt = (JSON.parse(new TextDecoder().decode(found.body)) as { created_at?: unknown }).created_at as string
+        } catch {
+          createdAt = null
+        }
+      }
+      const madeAgain =
+        !found ||
+        (typeof createdAt === 'string' &&
+          (settings.vaultCreatedAt
+            ? settings.vaultCreatedAt !== createdAt
+            : settings.lastSyncedAt !== null && Date.parse(createdAt) > settings.lastSyncedAt))
+      if (madeAgain) {
+        // The kept remote may still point at where the vault was (a Drive
+        // folder moved elsewhere): start this run from the bucket as it is,
+        // and join it as a first sync that deletes nothing here.
+        this.remotes.delete(vault.key)
+        this.replaced.add(vault.key)
+        if (!found) {
+          createdAt = (
+            await ensureS3SyncVault(fresh, { prefix: settings.prefix, vaultId: settings.vaultId, name: settings.vaultName })
+          ).created_at
+        }
+      }
+      if (typeof createdAt === 'string' && createdAt !== settings.vaultCreatedAt) {
+        const seen = createdAt
+        await this.updateSettings(vault, (current) => (current ? { ...current, vaultCreatedAt: seen } : null))
+      }
       const coordinator = await this.coordinator(vault, settings)
-      let result = await coordinator.sync()
+      let result: Awaited<ReturnType<CloudSyncCoordinator['sync']>>
+      try {
+        result = await coordinator.sync()
+      } finally {
+        this.replaced.delete(vault.key)
+      }
       // Never let the old app's notes stop a sync: a bucket key that may not
       // read them, or a damaged log, leaves it to try again next run.
       const brought = await this.bringInLegacyNotes(vault, settings).catch(() => null)
@@ -701,9 +759,12 @@ export class S3SyncHostService {
       name: this.dependencies.target?.remoteName(settings) ?? `S3 (${settings.bucket})`,
       onProgress: (progress) => this.progress.set(vault.key, { ...progress }),
       bootstrapBase: async () => {
-        if (!settings.previousVaultId) return null
+        // A move to another vault settles against the old vault's record; a
+        // vault made again, against this one's own record.
+        const replaced = this.replaced.has(vault.key) ? ('replaced' as const) : null
+        if (!settings.previousVaultId) return replaced
         const old = await this.dependencies.persistence.loadState(vault, settings.previousVaultId)
-        if (!old) return null
+        if (!old) return replaced
         const base = new Map<string, string>()
         for (const item of Object.values(old.items)) base.set(cloudSyncPathKey(item.path), item.sha256)
         return base

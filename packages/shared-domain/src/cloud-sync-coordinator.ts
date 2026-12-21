@@ -241,8 +241,17 @@ export interface CloudSyncCoordinatorOptions {
    * holds as it was there is sent as this host's edit, and only a file changed
    * on both sides waits for a decision. Without it every difference waits.
    */
-  bootstrapBase?: () => Promise<Map<string, string> | null>
+  bootstrapBase?: () => Promise<CloudSyncBootstrapBase | null>
 }
+
+/**
+ * What a first sync can settle against (see `bootstrapBase`): what each path
+ * held, by path key, at the last sync with the vault left behind; or
+ * 'replaced' when the remote vault this host tracks was made again (emptied
+ * or moved away by hand), so this run joins it as a first sync, using this
+ * host's own record as that base, and removes nothing.
+ */
+export type CloudSyncBootstrapBase = Map<string, string> | 'replaced'
 
 export interface CloudSyncRunResult {
   state: CloudSyncState
@@ -931,6 +940,15 @@ export class CloudSyncCoordinator {
    */
   private async rebuildFromManifest(previous: CloudSyncState): Promise<CloudSyncPull> {
     const manifest = await this.stableManifest(!this.referencesEnabled && !this.remote.revision)
+    if (manifest.cursor < previous.cursor) {
+      // The remote is behind this host: its vault was emptied, moved away or
+      // made again (a bucket or Drive folder cleared by hand). Its manifest
+      // is no record of deletes, so nothing here is removed. This host joins
+      // it as on a first sync, using what it last synced to tell which side
+      // changed a file both hold, and the run's push sends the rest back.
+      const joined = await this.bootstrapFrom(manifest, trackedPaths(previous))
+      return { state: joined.state, pulled: joined.pulled, localConflicts: joined.localConflicts }
+    }
     const localByPath = new Map((await this.repository.scan()).map((item) => [cloudSyncPathKey(item.path), item]))
     const holds = (item: CloudSyncManifestItem) =>
       localByPath.get(cloudSyncPathKey(item.path))?.content.sha256 === item.sha256
@@ -1793,21 +1811,41 @@ export class CloudSyncCoordinator {
     localConflicts: CloudSyncLocalConflict[]
   }> {
     const existing = await this.states.load(this.vaultId)
-    if (existing) return { state: existing, pulled: 0, conflicts: [], localConflicts: [] }
+    let base: CloudSyncBootstrapBase | null = null
+    try {
+      base = (await this.options.bootstrapBase?.()) ?? null
+    } catch {
+      base = null
+    }
+    if (existing && base !== 'replaced') return { state: existing, pulled: 0, conflicts: [], localConflicts: [] }
 
     const manifest = await this.stableManifest(!this.referencesEnabled && !this.remote.revision)
+    if (existing) return await this.bootstrapFrom(manifest, trackedPaths(existing))
+    return await this.bootstrapFrom(manifest, base === 'replaced' ? null : base)
+  }
+
+  /**
+   * A first sync against `manifest`: files only the remote has arrive, files
+   * only this host has are sent by the run's push, and a file both hold with
+   * different bytes waits for a decision, unless `base` (what each path held
+   * at this host's last sync with the vault the remote now replaces) shows
+   * which side changed it.
+   */
+  private async bootstrapFrom(
+    manifest: { cursor: number; items: CloudSyncManifestItem[] },
+    base: Map<string, string> | null
+  ): Promise<{
+    state: CloudSyncState
+    pulled: number
+    conflicts: CloudSyncBootstrapConflict[]
+    localConflicts: CloudSyncLocalConflict[]
+  }> {
     const localItems = await this.repository.scan()
     const localByPath = new Map(localItems.map((item) => [cloudSyncPathKey(item.path), item]))
     const conflicts: CloudSyncBootstrapConflict[] = []
     const localConflicts: CloudSyncLocalConflict[] = []
     let pulled = 0
     const state = manifestState(this.vaultId, manifest.cursor, manifest.items)
-    let base: Map<string, string> | null = null
-    try {
-      base = (await this.options.bootstrapBase?.()) ?? null
-    } catch {
-      base = null
-    }
 
     const needsBytes = (item: CloudSyncManifestItem) =>
       localByPath.get(cloudSyncPathKey(item.path))?.content.sha256 !== item.sha256
@@ -2766,6 +2804,11 @@ function mutationBatches(mutations: CloudSyncMutation[]): CloudSyncMutationReque
 
   flush()
   return batches
+}
+
+/** What each tracked path held, by path key. */
+function trackedPaths(state: CloudSyncState): Map<string, string> {
+  return new Map(Object.values(state.items).map((item) => [cloudSyncPathKey(item.path), item.sha256]))
 }
 
 function manifestState(

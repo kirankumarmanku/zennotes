@@ -1,5 +1,5 @@
 import type { S3SyncConflictChoice, S3SyncRunResult, S3SyncSettingsInput, S3SyncStatus } from '@zennotes/bridge-contract/s3-sync'
-import { CloudSyncCoordinator, type CloudSyncProgress, type CloudSyncRemote, type CloudSyncStateStore } from '@zennotes/shared-domain/cloud-sync-coordinator'
+import { CloudSyncCoordinator, type CloudSyncBootstrapBase, type CloudSyncProgress, type CloudSyncRemote, type CloudSyncStateStore } from '@zennotes/shared-domain/cloud-sync-coordinator'
 import type { CloudSyncState } from '@zennotes/shared-domain/cloud-sync-engine'
 import type { PortableCloudSyncFileSystem } from '@zennotes/shared-domain/cloud-sync-portable-filesystem'
 import type { S3ObjectStore, S3PresignedRequest } from '@zennotes/shared-domain/s3-object-store'
@@ -394,7 +394,7 @@ export function createMobileScanCachedCoordinator(input: {
   remote: CloudSyncRemote
   name: string
   onProgress: (progress: CloudSyncProgress) => void
-  bootstrapBase?: () => Promise<Map<string, string> | null>
+  bootstrapBase?: () => Promise<CloudSyncBootstrapBase | null>
   onRefresher(refresh: () => Promise<void>): void
 }): CloudSyncCoordinator {
   const { storageRoot, vault, local, vaultId } = input

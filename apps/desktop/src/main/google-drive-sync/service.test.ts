@@ -181,6 +181,39 @@ describe('GoogleDriveSyncService', () => {
     expect(drive.named('personal-zen')).toHaveLength(1)
   })
 
+  it('sends the notes up again when the folder is emptied by hand, deleting nothing on either device', async () => {
+    const drive = createFakeDrive({ rootId: 'notes-folder' })
+    drive.files.get('notes-folder')!.parents = ['root']
+    const mac = await computer({ drive, code: 'mac' })
+    await mac.drive!.signInWithGoogle(mac.root)
+    await writeFile(path.join(mac.root, 'a.md'), 'a\n')
+    await writeFile(path.join(mac.root, 'b.md'), 'b\n')
+    await mac.drive!.connect(mac.root, { folderId: 'notes-folder', vaultName: 'personal-2' })
+    const phone = await computer({ drive, code: 'phone' })
+    await phone.drive!.signInWithGoogle(phone.root)
+    await phone.drive!.connect(phone.root, { folderId: 'notes-folder', vaultName: 'Personal-Zen' })
+    expect(await readFile(path.join(phone.root, 'b.md'), 'utf8')).toBe('b\n')
+
+    // The person moves Zotly's folder out of the picked folder, as a backup.
+    drive.named('zotly')[0].parents = ['root']
+    await writeFile(path.join(mac.root, 'a.md'), 'a edited on the Mac\n')
+
+    expect((await mac.drive!.sync(mac.root)).conflicts).toBe(0)
+    expect(await readFile(path.join(mac.root, 'b.md'), 'utf8')).toBe('b\n')
+    expect(drive.named('zotly').filter((folder) => folder.parents[0] === 'notes-folder')).toHaveLength(1)
+
+    expect((await phone.drive!.sync(phone.root)).conflicts).toBe(0)
+    expect(await readFile(path.join(phone.root, 'a.md'), 'utf8')).toBe('a edited on the Mac\n')
+    expect(await readFile(path.join(phone.root, 'b.md'), 'utf8')).toBe('b\n')
+
+    // A third device that picks the folder now gets everything.
+    const laptop = await computer({ drive, code: 'laptop' })
+    await laptop.drive!.signInWithGoogle(laptop.root)
+    await laptop.drive!.connect(laptop.root, { folderId: 'notes-folder', vaultName: 'Anything' })
+    expect(await readFile(path.join(laptop.root, 'a.md'), 'utf8')).toBe('a edited on the Mac\n')
+    expect(await readFile(path.join(laptop.root, 'b.md'), 'utf8')).toBe('b\n')
+  })
+
   it('refuses a new folder until the old one is disconnected, and signs out on disconnect', async () => {
     const drive = createFakeDrive({ rootId: 'notes-folder' })
     const mac = await computer({ drive })
