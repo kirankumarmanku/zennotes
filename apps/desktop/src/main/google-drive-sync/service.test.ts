@@ -214,6 +214,37 @@ describe('GoogleDriveSyncService', () => {
     expect(await readFile(path.join(laptop.root, 'b.md'), 'utf8')).toBe('b\n')
   })
 
+  it('stops a running sync when Disconnect is pressed, keeping the notes here', async () => {
+    const drive = createFakeDrive({ rootId: 'notes-folder' })
+    drive.files.get('notes-folder')!.parents = ['root']
+    const mac = await computer({ drive, code: 'mac' })
+    await mac.drive!.signInWithGoogle(mac.root)
+    await writeFile(path.join(mac.root, 'a.md'), 'a\n')
+    await mac.drive!.connect(mac.root, { folderId: 'notes-folder', vaultName: 'Notes' })
+
+    // A long run: every new file in Drive waits until released.
+    await writeFile(path.join(mac.root, 'b.md'), 'b\n')
+    const release = drive.hold()
+    const running = mac.drive!.sync(mac.root)
+    const outcome = running.then(
+      () => 'finished',
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
+    )
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    const started = Date.now()
+    await mac.drive!.disconnect(mac.root)
+    expect(Date.now() - started).toBeLessThan(2_000)
+    expect(await outcome).toBe('Sync stopped.')
+    expect(await mac.drive!.status(mac.root)).toMatchObject({ signedIn: false, configured: false })
+    expect(await readFile(path.join(mac.root, 'a.md'), 'utf8')).toBe('a\n')
+    expect(await readFile(path.join(mac.root, 'b.md'), 'utf8')).toBe('b\n')
+    release()
+
+    // And it can connect again, to the same or another folder.
+    await mac.drive!.signInWithGoogle(mac.root)
+    expect((await mac.drive!.connect(mac.root, { folderId: 'notes-folder', vaultName: 'Notes' })).conflicts).toBe(0)
+  })
+
   it('refuses a new folder until the old one is disconnected, and signs out on disconnect', async () => {
     const drive = createFakeDrive({ rootId: 'notes-folder' })
     const mac = await computer({ drive })

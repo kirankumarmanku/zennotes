@@ -76,6 +76,8 @@ export function GoogleDriveSyncSettings({
   const [trail, setTrail] = useState<GoogleDriveFolder[]>([{ id: 'root', name: 'My Drive' }])
   const [folders, setFolders] = useState<GoogleDriveFolder[] | null>(null)
   const listing = useRef(0)
+  /** Bumped by Disconnect, so a run it stopped doesn't report over it. */
+  const generation = useRef(0)
 
   const refresh = useCallback(async () => {
     const get = window.zen?.googleDriveSyncStatus
@@ -134,15 +136,18 @@ export function GoogleDriveSyncSettings({
 
   const run = async (label: string, task: () => Promise<Message | null>): Promise<void> => {
     if (busy) return
+    const ticket = generation.current
     setBusy(label)
     try {
       const next = await task()
-      if (next) setMessage(next)
+      if (next && generation.current === ticket) setMessage(next)
     } catch (error) {
-      setMessage({ tone: 'error', text: errorText(error) })
+      if (generation.current === ticket) setMessage({ tone: 'error', text: errorText(error) })
     } finally {
-      await refresh().catch(() => undefined)
-      setBusy(null)
+      if (generation.current === ticket) {
+        await refresh().catch(() => undefined)
+        setBusy(null)
+      }
     }
   }
 
@@ -170,17 +175,27 @@ export function GoogleDriveSyncSettings({
     if (call) void run('Syncing…', async () => ({ tone: 'ok', text: summary(await call()) }))
   }
 
+  // Works while a sync runs: it stops that sync first, then signs out.
   const disconnect = (): void => {
     const call = window.zen?.googleDriveDisconnect
-    if (!call) return
-    void run('Disconnecting…', async () => {
-      await call()
-      setTrail([{ id: 'root', name: 'My Drive' }])
-      return {
-        tone: 'ok',
-        text: 'Disconnected and signed out of Google here. Your notes here and the copy in Drive both stay as they are.'
+    if (!call || busy === 'Disconnecting…') return
+    const ticket = ++generation.current
+    setBusy('Disconnecting…')
+    void (async () => {
+      try {
+        await call()
+        setTrail([{ id: 'root', name: 'My Drive' }])
+        setMessage({
+          tone: 'ok',
+          text: 'Disconnected and signed out of Google here. Your notes here and the copy in Drive both stay as they are.'
+        })
+      } catch (error) {
+        setMessage({ tone: 'error', text: errorText(error) })
+      } finally {
+        await refresh().catch(() => undefined)
+        if (generation.current === ticket) setBusy(null)
       }
-    })
+    })()
   }
 
   const resolve = (conflictId: string, choice: GoogleDriveSyncConflictChoice): void => {
@@ -279,8 +294,8 @@ export function GoogleDriveSyncSettings({
           </Button>
         )}
         {(status?.signedIn || status?.configured) && (
-          <Button variant="ghost" disabled={busy !== null} onClick={disconnect}>
-            Disconnect
+          <Button variant="ghost" disabled={busy === 'Disconnecting…'} onClick={disconnect}>
+            {status?.syncing || (busy !== null && busy !== 'Disconnecting…') ? 'Stop and disconnect' : 'Disconnect'}
           </Button>
         )}
       </div>

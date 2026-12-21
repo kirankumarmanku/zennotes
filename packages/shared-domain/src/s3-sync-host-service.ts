@@ -222,6 +222,8 @@ export class S3SyncHostService {
   private readonly imported = new Map<string, S3SyncLegacyImport>()
   /** Vaults whose remote vault was made again since this device's last run. */
   private readonly replaced = new Set<string>()
+  /** The running (or waiting) run of each vault, so Disconnect can stop it. */
+  private readonly runAborts = new Map<string, AbortController>()
   /**
    * Each vault's remote, kept between runs while its bucket settings and key
    * stay the same. A new remote reads the bucket's latest snapshot (the whole
@@ -402,8 +404,19 @@ export class S3SyncHostService {
     })
   }
 
+  /**
+   * Stop this vault's run, if one is going or waiting: its next request to
+   * the bucket fails and the engine stops as it does when the network drops,
+   * keeping what already landed and deleting nothing.
+   */
+  cancelRun(vault: S3SyncVaultRef): void {
+    this.runAborts.get(vault.key)?.abort(new S3SyncCancelledError())
+  }
+
   /** Stop syncing this vault. The bucket and the notes here both stay as they are. */
   async disconnect(vault: S3SyncVaultRef): Promise<void> {
+    // A run can take minutes on a large vault: stop it rather than wait.
+    this.cancelRun(vault)
     await this.exclusive(vault.key, async () => {
       this.remotes.delete(vault.key)
       const vaultId = (await this.vaultSettings(vault))?.vaultId ?? null
@@ -432,8 +445,18 @@ export class S3SyncHostService {
         await this.recordError(vault, elsewhere)
         throw new S3SyncInputError(elsewhere)
       }
-      const settings = await this.requireSettings(vault)
-      return await this.exclusive(vault.key, () => this.runOnce(vault, settings))
+      await this.requireSettings(vault)
+      const abort = new AbortController()
+      this.runAborts.set(vault.key, abort)
+      try {
+        return await this.exclusive(vault.key, async () => {
+          if (abort.signal.aborted) throw new S3SyncCancelledError()
+          // Read again: a disconnect may have run while this run waited.
+          return await this.runOnce(vault, await this.requireSettings(vault))
+        })
+      } finally {
+        if (this.runAborts.get(vault.key) === abort) this.runAborts.delete(vault.key)
+      }
     }
     const running = (this.dependencies.withRun ? this.dependencies.withRun(vault, run) : run())
       .then((summary): S3SyncRunResult => {
@@ -554,6 +577,9 @@ export class S3SyncHostService {
       // Start the next run from the bucket itself, not from what this run
       // had read before it failed.
       this.remotes.delete(vault.key)
+      if (this.runAborts.get(vault.key)?.signal.aborted || error instanceof S3SyncCancelledError) {
+        throw new S3SyncCancelledError()
+      }
       const message = this.describe(error, settings.bucket)
       await this.recordError(vault, message)
       throw new Error(message)
@@ -729,6 +755,11 @@ export class S3SyncHostService {
       ...(this.dependencies.contentReferences ? { contentReferences: true } : {}),
       ...(this.dependencies.uploadSource ? { uploadSource: this.dependencies.uploadSource } : {})
     })
+    // The engine checks this between steps, so a stopped run ends there too.
+    Object.defineProperty(remote, 'downloadSignal', {
+      get: () => this.runAborts.get(vault.key)?.signal,
+      configurable: true
+    })
     this.remotes.set(vault.key, { fingerprint, remote })
     return remote
   }
@@ -741,13 +772,16 @@ export class S3SyncHostService {
           `The secret access key is missing from this ${this.device}. Paste it again in Settings.`
       )
     }
-    return this.store({
-      bucket: settings.bucket,
-      region: settings.region,
-      endpoint: settings.endpoint,
-      forcePathStyle: settings.forcePathStyle,
-      credentials: { accessKeyId: settings.accessKeyId, secretAccessKey }
-    })
+    return cancellableStore(
+      this.store({
+        bucket: settings.bucket,
+        region: settings.region,
+        endpoint: settings.endpoint,
+        forcePathStyle: settings.forcePathStyle,
+        credentials: { accessKeyId: settings.accessKeyId, secretAccessKey }
+      }),
+      () => this.runAborts.get(vault.key)?.signal
+    )
   }
 
   private async coordinator(vault: S3SyncVaultRef, settings: S3SyncVaultSettings): Promise<CloudSyncCoordinator> {
@@ -836,6 +870,52 @@ export class S3SyncHostService {
       })
     this.operations.set(key, current)
     return current
+  }
+}
+
+// --- Stopping a run ----------------------------------------------------------
+
+/** A run stopped by Disconnect. */
+export class S3SyncCancelledError extends Error {
+  constructor() {
+    super('Sync stopped.')
+    this.name = 'S3SyncCancelledError'
+  }
+}
+
+/**
+ * The store, with every call failing as soon as `signal()` aborts: a request
+ * already on the wire is left to finish, but the run stops waiting for it.
+ */
+function cancellableStore(store: S3ObjectStore, signal: () => AbortSignal | undefined): S3ObjectStore {
+  const guard = <T>(call: () => Promise<T>): Promise<T> => {
+    const current = signal()
+    if (!current) return call()
+    if (current.aborted) return Promise.reject(new S3SyncCancelledError())
+    const pending = call()
+    pending.catch(() => undefined)
+    return new Promise<T>((resolve, reject) => {
+      const stop = () => reject(new S3SyncCancelledError())
+      current.addEventListener('abort', stop, { once: true })
+      pending.then(
+        (value) => {
+          current.removeEventListener('abort', stop)
+          resolve(value)
+        },
+        (error: unknown) => {
+          current.removeEventListener('abort', stop)
+          reject(error)
+        }
+      )
+    })
+  }
+  return {
+    get: (key) => guard(() => store.get(key)),
+    put: (key, body, options) => guard(() => store.put(key, body, options)),
+    list: (prefix, options) => guard(() => store.list(prefix, options)),
+    ...(store.presign
+      ? { presign: (method: 'GET' | 'PUT', key: string, options: { expiresSeconds: number }) => guard(() => store.presign!(method, key, options)) }
+      : {})
   }
 }
 
