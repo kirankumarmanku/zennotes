@@ -1,7 +1,7 @@
 {
   "name": "@zennotes/desktop",
   "productName": "ZenNotes",
-  "version": "2.100.0",
+  "version": "2.100.1",
   "description": "ZenNotes desktop shell",
   "private": true,
   "main": "./out/main/index.js",
@@ -216,6 +216,9 @@
     ],
     "electronVersion": "41.10.7",
     "electronUpdaterCompatibility": ">=2.16",
+    "toolsets": {
+      "appimage": "1.0.3"
+    },
     "mac": {
       "icon": "build/icon.icns",
       "category": "public.app-category.productivity",
@@ -303,6 +306,11 @@
           "from": "../../LICENSE",
           "to": "LICENSE"
         }
+      ]
+    },
+    "appImage": {
+      "executableArgs": [
+        "--no-sandbox"
       ]
     },
     "deb": {
