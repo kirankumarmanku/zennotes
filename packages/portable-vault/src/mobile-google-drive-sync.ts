@@ -2,6 +2,7 @@ import type {
   GoogleDriveFolder,
   GoogleDriveSyncVault,
   GoogleDriveSyncConflictChoice,
+  GoogleDriveSyncConflictPreview,
   GoogleDriveSyncConnectInput,
   GoogleDriveSyncRunResult,
   GoogleDriveSyncStatus
@@ -245,6 +246,13 @@ export async function resolveMobileGoogleDriveConflict(
   choice: GoogleDriveSyncConflictChoice
 ): Promise<void> {
   await hostService().resolveConflict(await vaultRef(vault), conflictId, choice)
+}
+
+export async function previewMobileGoogleDriveConflict(
+  vault: PortableVault,
+  conflictId: string
+): Promise<GoogleDriveSyncConflictPreview> {
+  return hostService().conflictPreview(await vaultRef(vault), conflictId)
 }
 
 export async function isMobileGoogleDriveSyncConfigured(vault: PortableVault): Promise<boolean> {

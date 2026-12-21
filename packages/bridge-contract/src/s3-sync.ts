@@ -31,6 +31,23 @@ export interface S3SyncConflictSummary {
   kind: S3SyncConflictKind
 }
 
+/** One side of a conflicted note, for the preview before a pick. */
+export interface S3SyncConflictVersionPreview {
+  /** The note's text, or null for a file too large or not text to show. */
+  text: string | null
+  /** True when this side deleted the note. */
+  deleted: boolean
+  byteLength: number
+}
+
+/** What each side of a conflicted note holds. */
+export interface S3SyncConflictPreview {
+  id: string
+  path: string
+  local: S3SyncConflictVersionPreview
+  remote: S3SyncConflictVersionPreview
+}
+
 /** `remote` takes the bucket's version, `both` keeps this computer's beside it. */
 export type S3SyncConflictChoice = 'local' | 'remote' | 'both'
 

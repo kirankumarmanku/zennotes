@@ -21,6 +21,7 @@ import type {
 } from '@zennotes/bridge-contract/unsplash'
 import type {
   S3SyncConflictChoice,
+  S3SyncConflictPreview,
   S3SyncRunResult,
   S3SyncSettingsInput,
   S3SyncStatus
@@ -382,6 +383,8 @@ const api: ZenBridge = {
   s3SyncDisconnect: (): Promise<void> => ipcRenderer.invoke(IPC.S3_SYNC_DISCONNECT),
   s3SyncResolveConflict: (conflictId: string, choice: S3SyncConflictChoice): Promise<void> =>
     ipcRenderer.invoke(IPC.S3_SYNC_RESOLVE_CONFLICT, conflictId, choice),
+  s3SyncConflictPreview: (conflictId: string): Promise<S3SyncConflictPreview> =>
+    ipcRenderer.invoke(IPC.S3_SYNC_CONFLICT_PREVIEW, conflictId),
   googleDriveSyncStatus: (): Promise<GoogleDriveSyncStatus> => ipcRenderer.invoke(IPC.GOOGLE_DRIVE_SYNC_STATUS),
   googleDriveSignIn: (): Promise<void> => ipcRenderer.invoke(IPC.GOOGLE_DRIVE_SYNC_SIGN_IN),
   googleDriveListFolders: (parentId: string): Promise<GoogleDriveFolder[]> =>
@@ -394,6 +397,8 @@ const api: ZenBridge = {
   googleDriveDisconnect: (): Promise<void> => ipcRenderer.invoke(IPC.GOOGLE_DRIVE_SYNC_DISCONNECT),
   googleDriveResolveConflict: (conflictId: string, choice: GoogleDriveSyncConflictChoice): Promise<void> =>
     ipcRenderer.invoke(IPC.GOOGLE_DRIVE_SYNC_RESOLVE_CONFLICT, conflictId, choice),
+  googleDriveConflictPreview: (conflictId: string): Promise<S3SyncConflictPreview> =>
+    ipcRenderer.invoke(IPC.GOOGLE_DRIVE_SYNC_CONFLICT_PREVIEW, conflictId),
   checkForAppUpdatesWithUi: (): Promise<void> =>
     ipcRenderer.invoke(IPC.APP_UPDATER_CHECK_WITH_UI),
   downloadAppUpdate: (): Promise<AppUpdateState> => ipcRenderer.invoke(IPC.APP_UPDATER_DOWNLOAD),

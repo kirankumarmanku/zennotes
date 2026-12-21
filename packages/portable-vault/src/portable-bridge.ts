@@ -116,6 +116,7 @@ import {
   getMobileS3SyncStatus,
   isMobileS3SyncConfigured,
   resolveMobileS3SyncConflict,
+  previewMobileS3SyncConflict,
   saveMobileS3Sync,
   syncMobileS3Vault,
   unavailableMobileS3SyncStatus
@@ -128,6 +129,7 @@ import {
   listMobileGoogleDriveFolders,
   listMobileGoogleDriveVaults,
   resolveMobileGoogleDriveConflict,
+  previewMobileGoogleDriveConflict,
   signInMobileGoogleDrive,
   syncMobileGoogleDriveVault,
   unavailableMobileGoogleDriveSyncStatus
@@ -778,6 +780,7 @@ const portableBridge: ZenBridge = {
   s3SyncDisconnect: () => disconnectMobileS3Sync(requireS3SyncVault()),
   s3SyncResolveConflict: (conflictId, choice) =>
     resolveMobileS3SyncConflict(requireS3SyncVault(), conflictId, choice),
+  s3SyncConflictPreview: (conflictId) => previewMobileS3SyncConflict(requireS3SyncVault(), conflictId),
 
   // Google Drive sync with a folder the person picks, alone or beside S3.
   googleDriveSyncStatus: async () => {
@@ -794,6 +797,7 @@ const portableBridge: ZenBridge = {
   googleDriveDisconnect: () => disconnectMobileGoogleDrive(requireS3SyncVault()),
   googleDriveResolveConflict: (conflictId, choice) =>
     resolveMobileGoogleDriveConflict(requireS3SyncVault(), conflictId, choice),
+  googleDriveConflictPreview: (conflictId) => previewMobileGoogleDriveConflict(requireS3SyncVault(), conflictId),
 
   // The person's calendars, read-only, for notes on meetings.
   calendarFeeds: () => listMobileCalendarFeeds(),

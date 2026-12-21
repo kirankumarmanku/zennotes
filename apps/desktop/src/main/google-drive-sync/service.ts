@@ -1,3 +1,4 @@
+import type { S3SyncConflictPreview } from '@zennotes/bridge-contract/s3-sync'
 import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { createServer, type Server } from 'node:http'
@@ -191,6 +192,10 @@ export class GoogleDriveSyncService {
 
   resolveConflict(root: string, conflictId: unknown, choice: unknown): Promise<void> {
     return this.host.resolveConflict(ref(root), conflictId, choice)
+  }
+
+  conflictPreview(root: string, conflictId: unknown): Promise<S3SyncConflictPreview> {
+    return this.host.conflictPreview(ref(root), conflictId)
   }
 }
 

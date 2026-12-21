@@ -5037,6 +5037,9 @@ function registerIpc(): void {
   handle(IPC.S3_SYNC_RESOLVE_CONFLICT, async (_e, conflictId: unknown, choice: unknown) => {
     await getS3SyncService().resolveConflict(requireS3SyncVaultRoot(), conflictId, choice);
   });
+  handle(IPC.S3_SYNC_CONFLICT_PREVIEW, async (_e, conflictId: unknown) =>
+    await getS3SyncService().conflictPreview(requireS3SyncVaultRoot(), conflictId),
+  );
   // The refresh token goes to the keychain and never comes back out:
   // status answers only which account signed in.
   handle(IPC.GOOGLE_DRIVE_SYNC_STATUS, async () => {
@@ -5066,6 +5069,9 @@ function registerIpc(): void {
   handle(IPC.GOOGLE_DRIVE_SYNC_DISCONNECT, async () => {
     await getGoogleDriveSyncService().disconnect(requireS3SyncVaultRoot());
   });
+  handle(IPC.GOOGLE_DRIVE_SYNC_CONFLICT_PREVIEW, async (_e, conflictId: unknown) =>
+    await getGoogleDriveSyncService().conflictPreview(requireS3SyncVaultRoot(), conflictId),
+  );
   handle(IPC.GOOGLE_DRIVE_SYNC_RESOLVE_CONFLICT, async (_e, conflictId: unknown, choice: unknown) => {
     await getGoogleDriveSyncService().resolveConflict(requireS3SyncVaultRoot(), conflictId, choice);
   });

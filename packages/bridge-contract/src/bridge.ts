@@ -2,6 +2,7 @@ import type { ZenPlatform } from './platform.js'
 import type {
   GoogleDriveFolder,
   GoogleDriveSyncConflictChoice,
+  GoogleDriveSyncConflictPreview,
   GoogleDriveSyncConnectInput,
   GoogleDriveSyncRunResult,
   GoogleDriveSyncStatus,
@@ -92,6 +93,7 @@ import type {
 } from './unsplash.js'
 import type {
   S3SyncConflictChoice,
+  S3SyncConflictPreview,
   S3SyncRunResult,
   S3SyncSettingsInput,
   S3SyncStatus
@@ -260,6 +262,8 @@ export interface ZenBridge {
   /** Stops syncing this vault and forgets the saved key. The bucket keeps its copy. */
   s3SyncDisconnect?(): Promise<void>
   s3SyncResolveConflict?(conflictId: string, choice: S3SyncConflictChoice): Promise<void>
+  /** What each version of a conflicted note says, before a pick. */
+  s3SyncConflictPreview?(conflictId: string): Promise<S3SyncConflictPreview>
   /** Sync this window's local vault with a folder in the person's Google
    *  Drive, alone or beside S3. A host without it (or a build with no Google
    *  client id) shows no Drive sync settings. Sign-in opens Google in the
@@ -276,6 +280,7 @@ export interface ZenBridge {
   /** Stops syncing with Drive and signs out of Google here. The folder keeps its copy. */
   googleDriveDisconnect?(): Promise<void>
   googleDriveResolveConflict?(conflictId: string, choice: GoogleDriveSyncConflictChoice): Promise<void>
+  googleDriveConflictPreview?(conflictId: string): Promise<GoogleDriveSyncConflictPreview>
   /** The person's calendar feeds (.ics addresses), read-only, for notes on
    *  meetings. A host without them shows no meetings in the calendar panel. */
   calendarFeeds?(): Promise<CalendarFeedSummary[]>

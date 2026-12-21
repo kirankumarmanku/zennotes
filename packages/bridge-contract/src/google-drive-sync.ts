@@ -9,9 +9,16 @@
  * storage; the renderer hears only which account is signed in.
  */
 
-import type { S3SyncConflictChoice, S3SyncConflictSummary, S3SyncProgress, S3SyncRunResult } from './s3-sync.js'
+import type {
+  S3SyncConflictChoice,
+  S3SyncConflictPreview,
+  S3SyncConflictSummary,
+  S3SyncProgress,
+  S3SyncRunResult
+} from './s3-sync.js'
 
 export type GoogleDriveSyncConflictChoice = S3SyncConflictChoice
+export type GoogleDriveSyncConflictPreview = S3SyncConflictPreview
 export type GoogleDriveSyncRunResult = S3SyncRunResult
 
 export interface GoogleDriveFolder {

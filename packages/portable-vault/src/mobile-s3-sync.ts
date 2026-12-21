@@ -1,4 +1,4 @@
-import type { S3SyncConflictChoice, S3SyncRunResult, S3SyncSettingsInput, S3SyncStatus } from '@zennotes/bridge-contract/s3-sync'
+import type { S3SyncConflictChoice, S3SyncConflictPreview, S3SyncRunResult, S3SyncSettingsInput, S3SyncStatus } from '@zennotes/bridge-contract/s3-sync'
 import { CloudSyncCoordinator, type CloudSyncBootstrapBase, type CloudSyncProgress, type CloudSyncRemote, type CloudSyncStateStore } from '@zennotes/shared-domain/cloud-sync-coordinator'
 import type { CloudSyncState } from '@zennotes/shared-domain/cloud-sync-engine'
 import type { PortableCloudSyncFileSystem } from '@zennotes/shared-domain/cloud-sync-portable-filesystem'
@@ -242,6 +242,10 @@ export async function resolveMobileS3SyncConflict(
   choice: S3SyncConflictChoice
 ): Promise<void> {
   await hostService().resolveConflict(await vaultRef(vault), conflictId, choice)
+}
+
+export async function previewMobileS3SyncConflict(vault: PortableVault, conflictId: string): Promise<S3SyncConflictPreview> {
+  return hostService().conflictPreview(await vaultRef(vault), conflictId)
 }
 
 /** Whether this vault syncs with S3: Cloud linking refuses such a vault. */

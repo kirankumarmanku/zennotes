@@ -324,6 +324,11 @@ describe('GoogleDriveSyncService', () => {
     expect(await readFile(path.join(mac.root, 'plan.md'), 'utf8')).toBe('laptop edit\n')
     const conflict = (await mac.drive!.status(mac.root)).conflicts[0]
     expect(conflict.path).toBe('plan.md')
+    expect(await mac.drive!.conflictPreview(mac.root, conflict.id)).toMatchObject({
+      path: 'plan.md',
+      local: { text: 'laptop edit\n', deleted: false },
+      remote: { text: 'phone edit\n', deleted: false }
+    })
     await mac.drive!.resolveConflict(mac.root, conflict.id, 'both')
     await mac.drive!.sync(mac.root)
     await mac.s3!.sync(mac.root)

@@ -3,6 +3,7 @@ import type {
   GoogleDriveFolder,
   GoogleDriveSyncConnectInput,
   GoogleDriveSyncRunResult,
+  GoogleDriveSyncConflictPreview,
   GoogleDriveSyncStatus,
   GoogleDriveSyncVault
 } from '@zennotes/bridge-contract/google-drive-sync'
@@ -461,6 +462,10 @@ export class GoogleDriveSyncHostService {
 
   async resolveConflict(vault: S3SyncVaultRef, conflictId: unknown, choice: unknown): Promise<void> {
     await this.inner.resolveConflict(vault, conflictId, choice)
+  }
+
+  conflictPreview(vault: S3SyncVaultRef, conflictId: unknown): Promise<GoogleDriveSyncConflictPreview> {
+    return this.inner.conflictPreview(vault, conflictId)
   }
 
   /** Stop syncing with Drive and sign out here. The folder and the notes here stay as they are. */

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   GoogleDriveFolder,
-  GoogleDriveSyncConflictChoice,
   GoogleDriveSyncStatus
 } from '@zennotes/bridge-contract/google-drive-sync'
 import { Button } from './ui/Button'
+import { SyncConflictList } from './SyncConflictList'
 import { onGoogleDriveAutoSyncRun, onGoogleDriveAutoSyncStart } from '../lib/google-drive-auto-sync'
 import { s3SyncProgressText, S3_SYNC_LONG_RUN_MS, S3_SYNC_PROGRESS_POLL_MS } from './S3SyncSettings'
 
@@ -198,22 +198,6 @@ export function GoogleDriveSyncSettings({
     })()
   }
 
-  const resolve = (conflictId: string, choice: GoogleDriveSyncConflictChoice): void => {
-    const call = window.zen?.googleDriveResolveConflict
-    if (!call) return
-    void run('Saving your choice…', async () => {
-      await call(conflictId, choice)
-      return { tone: 'ok', text: 'Done. The next sync sends your choice to Google Drive.' }
-    })
-  }
-
-  if (status && !status.available) {
-    return (
-      <div className="px-5 py-4 text-sm text-ink-600" data-settings-search-id="google-drive-sync">
-        {status.unavailableReason}
-      </div>
-    )
-  }
 
   const device = status?.device ?? 'computer'
 
@@ -311,22 +295,18 @@ export function GoogleDriveSyncSettings({
         {googleDriveSyncStatusLine({ busy, status, message: message?.text ?? null })}
       </div>
 
-      {status && status.conflicts.length > 0 && (
-        <div className="space-y-2">
-          <div className="text-sm font-medium text-ink-900">Notes changed in two places</div>
-          <div className="text-xs leading-5 text-ink-500">
-            Your version here is untouched until you pick. Keep both saves this {device}’s version beside Drive’s
-            as “(this {device})”.
-          </div>
-          {status.conflicts.map((conflict) => (
-            <div key={conflict.id} className="flex flex-wrap items-center gap-2 rounded-xl border border-paper-300/70 px-3 py-2">
-              <span className="min-w-0 flex-1 truncate text-sm text-ink-800" title={conflict.path}>{conflict.path}</span>
-              <Button size="sm" onClick={() => resolve(conflict.id, 'local')}>Keep this {device}’s</Button>
-              <Button size="sm" onClick={() => resolve(conflict.id, 'remote')}>Use Drive’s</Button>
-              <Button size="sm" variant="ghost" onClick={() => resolve(conflict.id, 'both')}>Keep both</Button>
-            </div>
-          ))}
-        </div>
+      {status && (
+        <SyncConflictList
+          conflicts={status.conflicts}
+          device={device}
+          remoteName="Drive"
+          resolve={async (conflictId, choice) => {
+            const call = window.zen?.googleDriveResolveConflict
+            if (call) await call(conflictId, choice)
+          }}
+          {...(window.zen?.googleDriveConflictPreview ? { preview: (conflictId: string) => window.zen!.googleDriveConflictPreview!(conflictId) } : {})}
+          onSaved={() => refresh().catch(() => undefined)}
+        />
       )}
     </div>
   )

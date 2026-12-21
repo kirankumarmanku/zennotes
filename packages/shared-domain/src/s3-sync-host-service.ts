@@ -5,6 +5,7 @@ import type {
 } from '@zennotes/bridge-contract/cloud-sync'
 import type {
   S3SyncConflictChoice,
+  S3SyncConflictPreview,
   S3SyncConflictSummary,
   S3SyncRunResult,
   S3SyncSettingsInput,
@@ -637,6 +638,42 @@ export class S3SyncHostService {
         await this.dependencies.afterChange?.(vault).catch(() => undefined)
       }
     })
+  }
+
+  /**
+   * What each version of a conflicted note says, for the preview before a
+   * pick. It reads only, so it never waits behind a run.
+   */
+  async conflictPreview(vault: S3SyncVaultRef, conflictId: unknown): Promise<S3SyncConflictPreview> {
+    if (typeof conflictId !== 'string' || !conflictId || conflictId.length > 200) {
+      throw new S3SyncInputError('That conflict is not one this vault has.')
+    }
+    const settings = await this.requireSettings(vault)
+    try {
+      const coordinator = await this.coordinator(vault, settings)
+      if (conflictId.startsWith('first-sync:')) {
+        const itemId = conflictId.slice('first-sync:'.length)
+        const conflict = settings.bootstrapConflicts.find((candidate) => candidate.item_id === itemId)
+        if (!conflict) throw new S3SyncInputError('That conflict was already settled.')
+        const details = await coordinator.getBootstrapConflict(conflict)
+        return {
+          id: conflictId,
+          path: conflict.path,
+          local: { text: details.local.text, deleted: false, byteLength: details.local.byte_length },
+          remote: { text: details.cloud.text, deleted: false, byteLength: details.cloud.byte_length }
+        }
+      }
+      const details = await coordinator.getConflict(conflictId)
+      return {
+        id: conflictId,
+        path: details.local.path ?? details.cloud.path ?? details.conflict.path,
+        local: { text: details.local.text, deleted: details.local.deleted, byteLength: details.local.byte_length },
+        remote: { text: details.cloud.text, deleted: details.cloud.deleted, byteLength: details.cloud.byte_length }
+      }
+    } catch (error) {
+      if (error instanceof S3SyncInputError) throw error
+      throw new Error(this.describe(error, settings.bucket))
+    }
   }
 
   private async pendingConflicts(

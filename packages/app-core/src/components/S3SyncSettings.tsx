@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import type {
-  S3SyncConflictChoice,
   S3SyncProgress,
   S3SyncSettingsInput,
   S3SyncStatus
 } from '@zennotes/bridge-contract/s3-sync'
 import { Button } from './ui/Button'
+import { SyncConflictList } from './SyncConflictList'
 import { onS3AutoSyncRun, onS3AutoSyncStart } from '../lib/s3-auto-sync'
 
 /** Whether this host can sync a vault with S3 (the desktop app). */
@@ -223,22 +223,6 @@ export function S3SyncSettings({ localVaultName }: { localVaultName: string }): 
     })
   }
 
-  const resolve = (conflictId: string, choice: S3SyncConflictChoice): void => {
-    const call = window.zen?.s3SyncResolveConflict
-    if (!call) return
-    void run('Saving your choice…', async () => {
-      await call(conflictId, choice)
-      return { tone: 'ok', text: 'Done. The next sync sends your choice to the bucket.' }
-    })
-  }
-
-  if (status && !status.available) {
-    return (
-      <div className="px-5 py-4 text-sm text-ink-600" data-settings-search-id="s3-sync">
-        {status.unavailableReason}
-      </div>
-    )
-  }
 
   const set = <K extends keyof S3SyncSettingsInput>(key: K, value: S3SyncSettingsInput[K]): void =>
     setDraft((current) => ({ ...current, [key]: value }))
@@ -328,22 +312,18 @@ export function S3SyncSettings({ localVaultName }: { localVaultName: string }): 
         {s3SyncStatusLine({ busy, status, message: message?.text ?? null })}
       </div>
 
-      {status && status.conflicts.length > 0 && (
-        <div className="space-y-2">
-          <div className="text-sm font-medium text-ink-900">Notes changed in two places</div>
-          <div className="text-xs leading-5 text-ink-500">
-            Your version here is untouched until you pick. Keep both saves this {device}’s version beside the
-            other as “(this {device})”.
-          </div>
-          {status.conflicts.map((conflict) => (
-            <div key={conflict.id} className="flex flex-wrap items-center gap-2 rounded-xl border border-paper-300/70 px-3 py-2">
-              <span className="min-w-0 flex-1 truncate text-sm text-ink-800" title={conflict.path}>{conflict.path}</span>
-              <Button size="sm" onClick={() => resolve(conflict.id, 'local')}>Keep this {device}’s</Button>
-              <Button size="sm" onClick={() => resolve(conflict.id, 'remote')}>Use the bucket’s</Button>
-              <Button size="sm" variant="ghost" onClick={() => resolve(conflict.id, 'both')}>Keep both</Button>
-            </div>
-          ))}
-        </div>
+      {status && (
+        <SyncConflictList
+          conflicts={status.conflicts}
+          device={device}
+          remoteName="the bucket"
+          resolve={async (conflictId, choice) => {
+            const call = window.zen?.s3SyncResolveConflict
+            if (call) await call(conflictId, choice)
+          }}
+          {...(window.zen?.s3SyncConflictPreview ? { preview: (conflictId: string) => window.zen!.s3SyncConflictPreview!(conflictId) } : {})}
+          onSaved={() => refresh(false).catch(() => undefined)}
+        />
       )}
     </div>
   )
