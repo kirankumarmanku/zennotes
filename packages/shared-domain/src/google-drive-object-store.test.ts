@@ -117,6 +117,22 @@ describe('Google Drive object store', () => {
     expect(drive.requests.filter((request) => request.startsWith('GET /drive/v3/files/')).length).toBeLessThan(4)
   })
 
+  it('still reads Zotly’s own files when Drive’s scan flags them', async () => {
+    const drive = createFakeDrive()
+    const writer = storeOn(drive)
+    await Promise.all([
+      writer.put('zotly/vaults/v/blobs/aa', bytes('first note')),
+      writer.put('zotly/vaults/v/blobs/bb', bytes('second note'))
+    ])
+    await writer.put('zotly/vaults/v/log/000000000001.json', bytes('{"seq":1}'))
+    for (const file of drive.files.values()) if (file.mimeType !== 'application/vnd.google-apps.folder') drive.flagged.add(file.name)
+    expect(drive.flagged.size).toBeGreaterThan(1)
+    const reader = storeOn(drive)
+    expect(read((await reader.get('zotly/vaults/v/blobs/aa'))?.body)).toBe('first note')
+    expect(read((await reader.get('zotly/vaults/v/blobs/bb'))?.body)).toBe('second note')
+    expect(read((await reader.get('zotly/vaults/v/log/000000000001.json'))?.body)).toBe('{"seq":1}')
+  })
+
   it('reads a blob from a large pack by range', async () => {
     const drive = createFakeDrive()
     const writer = storeOn(drive)

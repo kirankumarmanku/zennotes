@@ -31,6 +31,8 @@ export function createFakeDrive(options: { rootId?: string; ranges?: boolean } =
   const requests: string[] = []
   const tokenRequests: Array<Record<string, string>> = []
   const revoked = new Set<string>()
+  /** Names of files Drive's scan flagged: media reads need acknowledgeAbuse. */
+  const flagged = new Set<string>()
 
   function matches(file: FakeFile, query: string): boolean {
     for (const clause of query.split(' and ')) {
@@ -104,6 +106,12 @@ export function createFakeDrive(options: { rootId?: string; ranges?: boolean } =
       }
       if (!file || file.trashed) return new Response(JSON.stringify({ error: { message: 'File not found', errors: [{ reason: 'notFound' }] } }), { status: 404 })
       if (url.searchParams.get('alt') === 'media') {
+        if (flagged.has(file.name) && url.searchParams.get('acknowledgeAbuse') !== 'true') {
+          return new Response(
+            JSON.stringify({ error: { message: 'This file has been identified as malware or spam and cannot be downloaded.', errors: [{ reason: 'cannotDownloadAbusiveFile' }] } }),
+            { status: 403 }
+          )
+        }
         const range = (init?.headers as Record<string, string> | undefined)?.Range
         const m = range?.match(/^bytes=(\d+)-(\d+)$/)
         if (m && honourRanges) {
@@ -150,6 +158,7 @@ export function createFakeDrive(options: { rootId?: string; ranges?: boolean } =
     requests,
     tokenRequests,
     revoked,
+    flagged,
     fetchImplementation,
     hold() {
       let release!: () => void

@@ -553,6 +553,9 @@ export function describeGoogleDriveSyncError(error: unknown, folderName: string 
     if (error.reason === 'insufficientPermissions' || error.reason === 'insufficientFilePermissions') {
       return `This Google account cannot write to ${folder}. Pick a folder you own or can edit.`
     }
+    if (error.reason === 'cannotDownloadAbusiveFile' || error.reason === 'cannotAcknowledgeAbuse') {
+      return 'Google Drive flagged one of Zotly’s sync files and won’t hand it over to this Google account. Sign in with the account that owns the folder.'
+    }
     if (error.status === 403) return `Google Drive refused the request (${error.reason ?? 'forbidden'}). Sync will try again.`
     if (error.status === 404) return `${folderName ? `The Drive folder ${folderName}` : 'That Drive folder'} is gone, or this Google account can no longer open it.`
     return `Google Drive answered with an error (${error.reason ?? error.status}).`

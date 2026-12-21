@@ -292,21 +292,36 @@ export class GoogleDriveClient {
   }
 
   async download(id: string): Promise<Uint8Array | null> {
-    const params = new URLSearchParams({ alt: 'media', supportsAllDrives: 'true' })
-    const response = await this.request(`${API}/files/${encodeURIComponent(id)}?${params}`, {}, true)
+    const response = await this.media(id, {})
     return response ? new Uint8Array(await response.arrayBuffer()) : null
   }
 
   /** Bytes `start` to `end` (inclusive) of a file; the whole file when Drive ignores the range. */
   async downloadRange(id: string, start: number, end: number): Promise<{ bytes: Uint8Array; whole: boolean } | null> {
-    const params = new URLSearchParams({ alt: 'media', supportsAllDrives: 'true' })
-    const response = await this.request(
-      `${API}/files/${encodeURIComponent(id)}?${params}`,
-      { headers: { Range: `bytes=${start}-${end}` } },
-      true
-    )
+    const response = await this.media(id, { headers: { Range: `bytes=${start}-${end}` } })
     if (!response) return null
     return { bytes: new Uint8Array(await response.arrayBuffer()), whole: response.status !== 206 }
+  }
+
+  /**
+   * A file's bytes. Drive's malware scan sometimes flags Zotly's own sync
+   * files (packed notes are an unknown binary to it) and then refuses them
+   * with cannotDownloadAbusiveFile until the owner acknowledges the risk.
+   * The person owns every file in the folder Zotly writes, and Zotly wrote
+   * them, so it asks again with acknowledgeAbuse rather than stall the sync.
+   */
+  private async media(id: string, init: RequestInit): Promise<Response | null> {
+    const url = (acknowledge: boolean) => {
+      const params = new URLSearchParams({ alt: 'media', supportsAllDrives: 'true' })
+      if (acknowledge) params.set('acknowledgeAbuse', 'true')
+      return `${API}/files/${encodeURIComponent(id)}?${params}`
+    }
+    try {
+      return await this.request(url(false), init, true)
+    } catch (error) {
+      if (!(error instanceof GoogleDriveRequestError) || error.reason !== 'cannotDownloadAbusiveFile') throw error
+      return await this.request(url(true), init, true)
+    }
   }
 
   async createFolder(name: string, parent: string): Promise<GoogleDriveFile> {
