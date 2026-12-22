@@ -1,4 +1,6 @@
 import type { LocalVaultRelocation } from './lib/workspace-relocation'
+import type { SidePanelId } from './lib/side-panel-fit'
+import { normalizeSidePanelId } from './lib/side-panel-tabs'
 import { captureNavigationContext } from './lib/navigation-context'
 import { normalizeHeadingStyles, withHeadingStyle, type HeadingLevel, type HeadingStyleProp } from './lib/heading-styles'
 import { runWorkspaceTransition, workspaceGeneration, workspaceWritesBlocked, workspaceWritesBlockedSince, isWorkspaceTransitionPending } from './lib/workspace-transition'
@@ -107,6 +109,32 @@ import { applyManualMove, manualOrderCompare, parentDirOf } from './lib/manual-o
 import { TAGS_TAB_PATH, isTagsTabPath } from '@shared/tags'
 import { WORKFLOWS_TAB_PATH, isWorkflowsTabPath } from '@shared/workflows-view'
 import { ATLAS_TAB_PATH, isAtlasTabPath } from '@shared/atlas-view'
+import {
+  isOneLineFolderTaken,
+  mergeOneLine,
+  normalizeOneLine,
+  ONE_LINE_FOLDER,
+  normalizeOneLineName,
+  oneLineFolder,
+  type OneLineStamp,
+  rewriteOneLineForRename,
+  ONE_LINE_TAB_PATH,
+  isOneLineTabPath,
+  parseOneLines,
+  rebaseOneLine,
+  setOneLine
+} from '@shared/one-line'
+import {
+  ONE_LINE_OPEN_EVENT,
+  type OneLineDraft,
+  askForOneLine,
+  canRenameOneLine,
+  oneLineDraftKey,
+  oneLineNotePath,
+  oneLineNotes
+} from './lib/one-line'
+import { canMoveFolders } from './lib/folder-move'
+import { rekeyFolderMapForAreaMove, rewriteFavoritesForAreaMove } from '@shared/folder-area-move'
 import { HELP_TAB_PATH, isHelpTabPath } from '@shared/help'
 import { ARCHIVE_TAB_PATH, isArchiveTabPath } from '@shared/archive'
 import { TRASH_TAB_PATH, isTrashTabPath } from '@shared/trash'
@@ -143,6 +171,7 @@ import {
   type TaskPriority as TaskLinePriority
 } from '@shared/tasklists'
 import { DEFAULT_THEME_ID, THEMES, type ThemeFamily, type ThemeMode } from './lib/themes'
+import { normalizeInterfaceStyle, type InterfaceStyle } from './lib/interface-style'
 import { isCustomThemeId } from './lib/custom-themes'
 import { customThemeSlugFromId, type CustomTheme } from '@shared/custom-themes'
 import type { Override } from '@shared/overrides'
@@ -374,6 +403,7 @@ function requestEditorFocus(options: { read?: boolean } = {}): void {
 const WORKSPACE_FILE_DEBOUNCE_MS = 1500
 const VALID_FAMILIES: ThemeFamily[] = [
   'apple',
+  'sage',
   'gruvbox',
   'catppuccin',
   'github',
@@ -607,13 +637,24 @@ export interface PeriodicNoteOpenOptions {
 const VALID_CALENDAR_WEEK_STARTS: CalendarWeekStart[] = ['monday', 'sunday', 'locale']
 
 /** The editor-pane right-side panels whose width the user can drag-resize. */
-export type RightPanelId = 'outline' | 'connections' | 'comments' | 'calendar' | 'timeline'
+export type RightPanelId =
+  | 'outline'
+  | 'connections'
+  | 'comments'
+  | 'calendar'
+  | 'timeline'
+  /** The minimal interface's side panel: the column with the tabs, and the
+   *  column of the pinned panel. One width each, so a tab moves nothing. */
+  | 'side'
+  | 'sidePinned'
 export interface PanelWidths {
   outline: number
   connections: number
   comments: number
   calendar: number
   timeline: number
+  side: number
+  sidePinned: number
 }
 export const MIN_RIGHT_PANEL_WIDTH = 200
 export const MAX_RIGHT_PANEL_WIDTH = 640
@@ -622,7 +663,9 @@ export const DEFAULT_PANEL_WIDTHS: PanelWidths = {
   connections: 288,
   comments: 360,
   calendar: 280,
-  timeline: 290
+  timeline: 290,
+  side: 300,
+  sidePinned: 280
 }
 
 function clampPanelWidth(px: number): number {
@@ -638,7 +681,9 @@ function normalizePanelWidths(value: unknown): PanelWidths {
     connections: pick('connections'),
     comments: pick('comments'),
     calendar: pick('calendar'),
-    timeline: pick('timeline')
+    timeline: pick('timeline'),
+    side: pick('side'),
+    sidePinned: pick('sidePinned')
   }
 }
 
@@ -802,12 +847,23 @@ interface Prefs {
   /** Collapse the dedicated note list column and render notes inside
    *  the sidebar tree (Obsidian "File Explorer" layout). */
   unifiedSidebar: boolean
+  /** The whole layout, or the minimal one (lib/interface-style.ts). */
+  interfaceStyle: InterfaceStyle
   /** Tint the sidebar surface a step darker than the main canvas. */
   darkSidebar: boolean
   showWindowTitleBar: boolean
   /** Show the bar along the bottom of the workspace (Cloud sync status and the
    *  note's stats). Off, it still shows while Cloud needs the user. */
   showStatusBar: boolean
+  /** The minimal interface keeps a note's tools behind one button; this is that
+   *  button pressed. Window state like the open side panels' widths, so it is not
+   *  a portable preference. */
+  noteToolsPinned: boolean
+  /** The minimal interface's side panel (lib/side-panel-tabs): the panel its
+   *  tabs showed last, null when only the pinned one was open, and the panel
+   *  that has a column of its own. Window state too. */
+  sidePanelTab: SidePanelId | null
+  pinnedSidePanel: SidePanelId | null
   hiddenNoteToolbarButtons: NoteToolbarButton[]
   /** Show disclosure arrows for collapsible sidebar folders and sections. */
   showSidebarChevrons: boolean
@@ -876,6 +932,7 @@ interface Prefs {
    *  the canvas and manual runs can stay while nothing fires by itself. */
   workflowEventTriggers: boolean
   atlasEnabled: boolean
+  oneLineEnabled: boolean
   /** Built-in workflow recipes hidden from the gallery, by preset id. Unknown
    *  ids are kept rather than pruned, so hiding a preset survives the preset
    *  itself being renamed away and back across versions. */
@@ -1461,9 +1518,13 @@ export const DEFAULT_PREFS: Prefs = {
   groupByKind: true,
   autoReveal: false,
   unifiedSidebar: true,
+  interfaceStyle: 'default',
   darkSidebar: true,
   showWindowTitleBar: true,
   showStatusBar: true,
+  noteToolsPinned: false,
+  sidePanelTab: null,
+  pinnedSidePanel: null,
   hiddenNoteToolbarButtons: [],
   showSidebarChevrons: true,
   collapsedFolders: [],
@@ -1491,6 +1552,7 @@ export const DEFAULT_PREFS: Prefs = {
   workflowsEnabled: false,
   workflowEventTriggers: true,
   atlasEnabled: true,
+  oneLineEnabled: false,
   hiddenWorkflowPresets: [],
   collapsedTagNodes: [],
   autoCalendarPanel: true,
@@ -1778,6 +1840,10 @@ function normalizePrefs(p: Partial<Prefs>): Prefs {
     hiddenNoteToolbarButtons: normalizeHiddenNoteToolbarButtons(p.hiddenNoteToolbarButtons),
     showStatusBar:
       typeof p.showStatusBar === 'boolean' ? p.showStatusBar : DEFAULT_PREFS.showStatusBar,
+    interfaceStyle: normalizeInterfaceStyle(p.interfaceStyle),
+    noteToolsPinned: p.noteToolsPinned === true,
+    sidePanelTab: normalizeSidePanelId(p.sidePanelTab),
+    pinnedSidePanel: normalizeSidePanelId(p.pinnedSidePanel),
     darkSidebar:
       typeof p.darkSidebar === 'boolean'
         ? p.darkSidebar
@@ -1874,6 +1940,8 @@ function normalizePrefs(p: Partial<Prefs>): Prefs {
         : DEFAULT_PREFS.workflowEventTriggers,
     atlasEnabled:
       typeof p.atlasEnabled === 'boolean' ? p.atlasEnabled : DEFAULT_PREFS.atlasEnabled,
+    oneLineEnabled:
+      typeof p.oneLineEnabled === 'boolean' ? p.oneLineEnabled : DEFAULT_PREFS.oneLineEnabled,
     hiddenWorkflowPresets: normalizeHiddenWorkflowPresets(p.hiddenWorkflowPresets),
     collapsedTagNodes: Array.isArray(p.collapsedTagNodes)
       ? p.collapsedTagNodes.filter((k): k is string => typeof k === 'string')
@@ -2998,9 +3066,13 @@ function collectPrefs(s: {
   groupByKind: boolean
   autoReveal: boolean
   unifiedSidebar: boolean
+  interfaceStyle: InterfaceStyle
   darkSidebar: boolean
   showWindowTitleBar: boolean
   showStatusBar: boolean
+  noteToolsPinned: boolean
+  sidePanelTab: SidePanelId | null
+  pinnedSidePanel: SidePanelId | null
   hiddenNoteToolbarButtons: NoteToolbarButton[]
   showSidebarChevrons: boolean
   collapsedFolders: string[]
@@ -3028,6 +3100,7 @@ function collectPrefs(s: {
    *  the canvas and manual runs can stay while nothing fires by itself. */
   workflowEventTriggers: boolean
   atlasEnabled: boolean
+  oneLineEnabled: boolean
   hiddenWorkflowPresets: string[]
   collapsedTagNodes: string[]
   autoCalendarPanel: boolean
@@ -3135,6 +3208,10 @@ function collectPrefs(s: {
     groupByKind: s.groupByKind,
     autoReveal: s.autoReveal,
     unifiedSidebar: s.unifiedSidebar,
+    interfaceStyle: s.interfaceStyle,
+    noteToolsPinned: s.noteToolsPinned,
+    sidePanelTab: s.sidePanelTab,
+    pinnedSidePanel: s.pinnedSidePanel,
     darkSidebar: s.darkSidebar,
     showWindowTitleBar: s.showWindowTitleBar,
     showStatusBar: s.showStatusBar,
@@ -3162,6 +3239,7 @@ function collectPrefs(s: {
     workflowsEnabled: s.workflowsEnabled,
     workflowEventTriggers: s.workflowEventTriggers,
     atlasEnabled: s.atlasEnabled,
+    oneLineEnabled: s.oneLineEnabled,
     hiddenWorkflowPresets: s.hiddenWorkflowPresets,
     collapsedTagNodes: s.collapsedTagNodes,
     autoCalendarPanel: s.autoCalendarPanel,
@@ -3472,6 +3550,15 @@ export function isAtlasViewActive(state: {
   return leaf?.activeTab === ATLAS_TAB_PATH
 }
 
+/** True when the active pane is showing One line a day. */
+export function isOneLineViewActive(state: {
+  paneLayout: PaneLayout
+  activePaneId: string
+}): boolean {
+  const leaf = findLeaf(state.paneLayout, state.activePaneId)
+  return leaf?.activeTab === ONE_LINE_TAB_PATH
+}
+
 function hasTasksViewOpen(state: { paneLayout: PaneLayout }): boolean {
   return allLeaves(state.paneLayout).some((leaf) => leaf.tabs.includes(TASKS_TAB_PATH))
 }
@@ -3639,6 +3726,10 @@ interface Store {
   vaultTextSearchDocked: boolean
   vaultTextSearchSeed: string
   savedPlacesOpen: boolean
+  /** The floating list of every tag (components/TagsPanel.tsx). */
+  tagsPanelOpen: boolean
+  /** What it hangs from; null finds the sidebar's Tags icon. */
+  tagsPanelAnchor: { left: number; top: number; bottom: number } | null
   commandPaletteOpen: boolean
   commandPaletteInitialMode: CommandPaletteInitialMode
   bufferPaletteOpen: boolean
@@ -3802,9 +3893,13 @@ interface Store {
   groupByKind: boolean
   autoReveal: boolean
   unifiedSidebar: boolean
+  interfaceStyle: InterfaceStyle
   darkSidebar: boolean
   showWindowTitleBar: boolean
   showStatusBar: boolean
+  noteToolsPinned: boolean
+  sidePanelTab: SidePanelId | null
+  pinnedSidePanel: SidePanelId | null
   hiddenNoteToolbarButtons: NoteToolbarButton[]
   showSidebarChevrons: boolean
   /** Manual (drag-to-reorder) note order for `noteSortOrder: 'manual'`, keyed
@@ -3882,6 +3977,7 @@ interface Store {
    *  the canvas and manual runs can stay while nothing fires by itself. */
   workflowEventTriggers: boolean
   atlasEnabled: boolean
+  oneLineEnabled: boolean
   /** Built-in recipes hidden from the New-workflow gallery, by preset id.
    *  Persisted (portable). Hiding is per taste, not per vault. */
   hiddenWorkflowPresets: string[]
@@ -4114,6 +4210,8 @@ interface Store {
    *  open + focused. If `tag` is omitted, just opens the tab with the
    *  current selection. First open with a tag starts a fresh selection. */
   openTagView: (tag?: string) => Promise<void>
+  openTagsPanel: (anchor?: { left: number; top: number; bottom: number }) => void
+  closeTagsPanel: () => void
   /** Open the Tags view on exactly these tags, matching all of them, with
    *  `filter` in its filter box: the rest of a Search notes result, one
    *  keystroke away. */
@@ -4122,6 +4220,35 @@ interface Store {
   openWorkflowsView: () => Promise<void>
   /** Open the Atlas map as a tab in the active pane. */
   openAtlasView: () => Promise<void>
+  /** Open One line a day, on today, as a tab in the active pane. */
+  openOneLineView: () => Promise<void>
+  /** Lines typed and not written yet. Here, not in the page, so leaving the page
+   *  or losing the server does not lose them. */
+  oneLineDrafts: Record<string, OneLineDraft>
+  /** The last line written, for a page that is showing that day. */
+  oneLineWritten: { iso: string; text: string; time: string | null; place?: string } | null
+  /** Keep what is being typed for a day of the open vault. `was` is the line it
+   *  is typed over. */
+  draftOneLine: (
+    iso: string,
+    typed: Pick<OneLineDraft, 'text' | 'time' | 'place'>,
+    was: string
+  ) => void
+  /** Write the drafts, one save at a time. The ones that fail are tried again. */
+  saveOneLines: () => Promise<void>
+  /** Store a day's line in its year note, creating the note on the first one.
+   *  `previous` is the line the writer was looking at; `stamp` says when and where
+   *  it was written (see `setOneLine`). Resolves to what the
+   *  note now holds for that day, or null when it could not be written. */
+  writeOneLine: (
+    iso: string,
+    text: string,
+    previous: string,
+    stamp?: Partial<OneLineStamp>
+  ) => Promise<string | null>
+  /** Call the journal something else, its folder of year notes with it. Null
+   *  goes back to `One line a day`. Resolves to why it could not, or null. */
+  renameOneLine: (name: string | null) => Promise<string | null>
   /** Open a folder's Gallery (its notes as cards, led by their covers) as a
    *  tab in the active pane. */
   openFolderGallery: (folder: NoteFolder, subpath: string) => Promise<void>
@@ -4141,7 +4268,8 @@ interface Store {
   /** Open the built-in Trash tab in the active pane. */
   openTrashView: () => Promise<void>
   /** Read a CSV database (CSV + sidecar) into `databases` if not already loaded. */
-  loadDatabase: (csvPath: string) => Promise<void>
+  /** Resolves 'missing' when there is no file at that path to load. */
+  loadDatabase: (csvPath: string) => Promise<'missing' | undefined>
   /** Load a database and open it as a tab in the active pane. */
   openDatabase: (csvPath: string) => Promise<void>
   /** Create a new database under `folder`/`subpath` and open it: empty by
@@ -4245,7 +4373,7 @@ interface Store {
    *  when nothing is open or the user confirmed; every archive entry point
    *  (single or bulk) calls this first so the warning cannot be bypassed by
    *  surface, and a bulk archive asks once, not once per note. */
-  confirmArchiveNotes: (paths: string[]) => Promise<boolean>
+  confirmArchiveNotes: (paths: string[], folderName?: string) => Promise<boolean>
   setKanbanGroupBy: (group: KanbanGroupBy) => void
   setKanbanCardSort: (sort: KanbanCardSort) => void
   setHideEmptyTasks: (hide: boolean) => void
@@ -4488,6 +4616,8 @@ interface Store {
   setWorkflowsEnabled: (on: boolean) => void
   setWorkflowEventTriggers: (on: boolean) => void
   setAtlasEnabled: (on: boolean) => void
+  /** Turn One line a day on or off. Its notes are never touched by this. */
+  setOneLineEnabled: (on: boolean) => void
   hideWorkflowPreset: (id: string) => void
   restoreWorkflowPreset: (id: string) => void
   /** Wholesale replacement, for Settings' Hide all / Restore all. The preset
@@ -4540,6 +4670,10 @@ interface Store {
   setGroupByKind: (on: boolean) => void
   setAutoReveal: (on: boolean) => void
   setUnifiedSidebar: (on: boolean) => void
+  setInterfaceStyle: (style: InterfaceStyle) => void
+  setNoteToolsPinned: (open: boolean) => void
+  setSidePanelTab: (id: SidePanelId | null) => void
+  setPinnedSidePanel: (id: SidePanelId | null) => void
   setDarkSidebar: (on: boolean) => void
   setShowWindowTitleBar: (on: boolean) => void
   setShowStatusBar: (on: boolean) => void
@@ -4795,6 +4929,13 @@ interface Store {
     newSubpath: string,
     isCurrent?: () => boolean
   ) => Promise<void>
+  /** Move a folder between the notes area and the Archive (#1188). Asks first
+   *  when it still holds open tasks; false when the answer was no. */
+  moveFolderToArea: (
+    folder: NoteFolder,
+    subpath: string,
+    target: 'inbox' | 'archive'
+  ) => Promise<boolean>
   deleteFolder: (folder: NoteFolder, subpath: string, isCurrent?: () => boolean) => Promise<void>
   duplicateFolder: (folder: NoteFolder, subpath: string) => Promise<void>
   revealFolder: (folder: NoteFolder, subpath: string) => Promise<void>
@@ -4828,6 +4969,11 @@ interface Store {
   flushDirtyNotes: () => Promise<void>
   refreshWorkspaceContext: () => Promise<RemoteWorkspaceInfo | null>
 }
+
+/** The save of one line a day under way, and the next try at one that failed. */
+let oneLineSaves: Promise<void> = Promise.resolve()
+let oneLineRetry: ReturnType<typeof setTimeout> | undefined
+let oneLineAttempts = 0
 
 /** Debounced per-path save timers. Module-scoped so they survive re-renders. */
 const pathSaveTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -4939,6 +5085,15 @@ function databaseToSidecar(doc: DatabaseDoc): DatabaseSidecar {
 }
 
 const databaseLoadVersions = new Map<string, number>()
+
+/** Why a database someone opened has nothing to show. Names the folder, since
+ *  that is what is left in the vault to fill again or delete. */
+function missingDatabaseMessage(csvPath: string): string {
+  const folder = formDirFromCsvPath(csvPath)?.split('/').pop()
+  return folder
+    ? `“${formTitleFromCsvPath(csvPath)}” can’t be opened because ${folder} has no data.csv.`
+    : `“${csvPath.split('/').pop()}” can’t be opened because the file is missing.`
+}
 const databaseWriteQueues = new Map<string, Promise<void>>()
 const databaseCreations = new Map<string, Promise<void>>()
 const databaseRowActions = new Map<string, Promise<void>>()
@@ -6218,6 +6373,13 @@ export const useStore = create<Store>((set, get) => {
             s.vaultSettings.templates,
             oldPrefix.replace(/\/$/, ''),
             newPrefix.replace(/\/$/, '')
+          ),
+          // And the one line a day journal, whose name is its folder's.
+          oneLine: rewriteOneLineForRename(
+            s.vaultSettings.oneLine,
+            folder,
+            oldSubpath,
+            newSubpath
           )
         }
       }))
@@ -6555,6 +6717,9 @@ export const useStore = create<Store>((set, get) => {
     }
     if (!get().atlasEnabled) {
       layout = rewritePathsInTree(layout, (path) => (isAtlasTabPath(path) ? null : path))
+    }
+    if (!get().oneLineEnabled) {
+      layout = rewritePathsInTree(layout, (path) => (isOneLineTabPath(path) ? null : path))
     }
     const unreadable = new Set<string>()
     const contents: Record<string, NoteContent> = {}
@@ -6976,6 +7141,8 @@ export const useStore = create<Store>((set, get) => {
   vaultTextSearchDocked: false,
   vaultTextSearchSeed: '',
   savedPlacesOpen: false,
+  tagsPanelOpen: false,
+  tagsPanelAnchor: null,
   commandPaletteOpen: false,
   commandPaletteInitialMode: 'main',
   bufferPaletteOpen: false,
@@ -7082,6 +7249,10 @@ export const useStore = create<Store>((set, get) => {
   groupByKind: loadPrefs().groupByKind,
   autoReveal: loadPrefs().autoReveal,
   unifiedSidebar: loadPrefs().unifiedSidebar,
+  interfaceStyle: loadPrefs().interfaceStyle,
+  noteToolsPinned: loadPrefs().noteToolsPinned,
+  sidePanelTab: loadPrefs().sidePanelTab,
+  pinnedSidePanel: loadPrefs().pinnedSidePanel,
   darkSidebar: loadPrefs().darkSidebar,
   showWindowTitleBar: loadPrefs().showWindowTitleBar,
   showStatusBar: loadPrefs().showStatusBar,
@@ -7110,6 +7281,7 @@ export const useStore = create<Store>((set, get) => {
   workflowsEnabled: loadPrefs().workflowsEnabled,
   workflowEventTriggers: loadPrefs().workflowEventTriggers,
   atlasEnabled: loadPrefs().atlasEnabled,
+  oneLineEnabled: loadPrefs().oneLineEnabled,
   hiddenWorkflowPresets: loadPrefs().hiddenWorkflowPresets,
   collapsedTagNodes: loadPrefs().collapsedTagNodes,
   autoCalendarPanel: loadPrefs().autoCalendarPanel,
@@ -7411,6 +7583,9 @@ export const useStore = create<Store>((set, get) => {
     set({ focusedPanel: 'tags' })
   },
 
+  openTagsPanel: (anchor) => set({ tagsPanelOpen: true, tagsPanelAnchor: anchor ?? null }),
+  closeTagsPanel: () => set({ tagsPanelOpen: false, tagsPanelAnchor: null }),
+
   closeTagView: () => {
     const state = get()
     for (const leaf of allLeaves(state.paneLayout)) {
@@ -7476,6 +7651,184 @@ export const useStore = create<Store>((set, get) => {
     set({ focusedPanel: 'editor' })
   },
 
+  openOneLineView: async () => {
+    if (!get().oneLineEnabled) return
+    await get().openNoteInPane(get().activePaneId, ONE_LINE_TAB_PATH)
+    ;(document.activeElement as HTMLElement | null)?.blur?.()
+    set({ focusedPanel: 'editor' })
+    askForOneLine()
+    window.dispatchEvent(new Event(ONE_LINE_OPEN_EVENT))
+  },
+
+  oneLineDrafts: {},
+  oneLineWritten: null,
+
+  draftOneLine: (iso, typed, was) => {
+    const root = get().vault?.root ?? null
+    const key = oneLineDraftKey(root, iso)
+    set((s) => ({
+      oneLineDrafts: {
+        ...s.oneLineDrafts,
+        [key]: {
+          iso,
+          root,
+          ...typed,
+          // The time it was begun, which past midnight nothing else knows.
+          time: s.oneLineDrafts[key]?.time ?? typed.time,
+          base: s.oneLineDrafts[key]?.base ?? was,
+          failed: s.oneLineDrafts[key]?.failed ?? false
+        }
+      }
+    }))
+  },
+
+  saveOneLines: () => {
+    const save = async (): Promise<void> => {
+      const root = get().vault?.root ?? null
+      for (const [key, draft] of Object.entries(get().oneLineDrafts)) {
+        // Typed in a vault that is not the open one: kept for when it is.
+        if (draft.root !== root || (get().vault?.root ?? null) !== root) continue
+        const { iso, base, time, place } = draft
+        const text = normalizeOneLine(draft.text)
+        const changed = text !== base || (text !== '' && place !== undefined)
+        const written = changed
+          ? await get().writeOneLine(iso, draft.text, base, { time, place })
+          : base
+        set((s) => {
+          const { [key]: now, ...rest } = s.oneLineDrafts
+          if (written === null) {
+            return now ? { oneLineDrafts: { ...rest, [key]: { ...now, failed: true } } } : {}
+          }
+          // More was typed while this was written; that is the next save's.
+          const typedOn = now && now !== draft
+          return {
+            oneLineWritten: changed ? { iso, text: written, time, place } : s.oneLineWritten,
+            oneLineDrafts: typedOn
+              ? {
+                  ...rest,
+                  [key]: {
+                    ...now,
+                    text: rebaseOneLine(draft.text, written, now.text),
+                    base: written,
+                    failed: false
+                  }
+                }
+              : rest
+          }
+        })
+      }
+      clearTimeout(oneLineRetry)
+      if (!Object.values(get().oneLineDrafts).some((d) => d.failed && d.root === root)) {
+        oneLineAttempts = 0
+        return
+      }
+      oneLineRetry = setTimeout(() => void get().saveOneLines(), saveRetryDelay(oneLineAttempts))
+      oneLineAttempts += 1
+    }
+    oneLineSaves = oneLineSaves.then(save, save)
+    return oneLineSaves
+  },
+
+  writeOneLine: trackNoteWrite(null, async (iso, text, previous, stamp = {}) => {
+    const year = Number(iso.slice(0, 4))
+    const settings = normalizeVaultSettings(get().vaultSettings)
+    const wantedPath = oneLineNotePath(year, settings)
+    const listed = get().notes.find((n) => n.path.toLowerCase() === wantedPath.toLowerCase())
+    let path = listed?.path ?? wantedPath
+    try {
+      const openBuffer = get().noteContents[path]
+      let body = openBuffer?.body ?? null
+      // A server that can check it refuses the write if the note changed since
+      // this read; the view then offers to try again, which reads it afresh.
+      let baseSha256: string | undefined
+      if (body === null) {
+        try {
+          const read = await window.zen.readNote(path)
+          body = read.body
+          baseSha256 = read.sha256
+        } catch (err) {
+          // A note the vault lists and cannot read is not a missing note.
+          if (listed) throw err
+        }
+      }
+      const stored = mergeOneLine(
+        body === null ? '' : (parseOneLines(body, year).get(iso) ?? ''),
+        previous,
+        text
+      )
+      if (body === null) {
+        if (!stored) return ''
+        // Not listed is not the same as not there, and a second note for the
+        // year would never be read.
+        await get().refreshNotes()
+        if (get().notes.some((n) => n.path.toLowerCase() === wantedPath.toLowerCase())) {
+          throw new Error(`Could not read ${wantedPath}`)
+        }
+        const meta = await window.zen.createNote('inbox', String(year), oneLineFolder(settings))
+        path = meta.path
+        rememberEditModeForCreatedNote(path)
+        set((s) => ({ notes: s.notes.some((n) => n.path === path) ? s.notes : [...s.notes, meta] }))
+        body = (await window.zen.readNote(path)).body
+        await window.zen.writeNote(path, setOneLine(body, iso, stored, stamp))
+        emitNoteEvent('note-created', path)
+        await get().refreshNotes()
+        return stored
+      }
+      const next = setOneLine(body, iso, stored, stamp)
+      if (next === body) return stored
+      // Through the open buffer when there is one, so unsaved edits in the
+      // year note are not stomped.
+      if (openBuffer) {
+        if (isNoteEditingLocked(get().vault, path)) throw new Error(`${path} is locked`)
+        get().updateNoteBody(path, next)
+      }
+      else if (baseSha256) await window.zen.writeNote(path, next, { baseSha256 })
+      else await window.zen.writeNote(path, next)
+      return stored
+    } catch (err) {
+      console.error('writeOneLine failed', err)
+      return null
+    }
+  }),
+
+  renameOneLine: async (name) => {
+    const wanted = name === null ? ONE_LINE_FOLDER : normalizeOneLineName(name)
+    if (!wanted) return 'A folder cannot have that name.'
+    const settings = get().vaultSettings
+    const named = oneLineFolder(settings)
+    // The folder as it is on disk, which may differ in case from the setting.
+    const here = (subpath: string): boolean => subpath.toLowerCase() === named.toLowerCase()
+    const area = `${vaultRelativeFolderPath('inbox', '', settings)}/`.replace(/^\//, '')
+    const found =
+      get().folders.find((f) => f.folder === 'inbox' && here(f.subpath))?.subpath ??
+      oneLineNotes(get().notes, settings)[0]?.note.path.slice(area.length).replace(/\/[^/]*$/, '')
+    const from = found ?? named
+    const parent = from.split('/').slice(0, -1).join('/')
+    const to = parent ? `${parent}/${wanted}` : wanted
+    if (to === from) return null
+    if (isOneLineFolderTaken(to, settings)) {
+      return `${wanted} is one of ZenNotes’ own folders. Pick another name.`
+    }
+    try {
+      // Moving the folder moves the setting with it, whoever moves it. With no
+      // line written yet there is no folder, and only the setting to save.
+      if (found) {
+        await get().renameFolder('inbox', from, to)
+        return oneLineFolder(get().vaultSettings) === to ? null : 'The name could not be saved.'
+      }
+      const saved = await get().setVaultSettings({
+        ...settings,
+        oneLine: rewriteOneLineForRename(settings.oneLine, 'inbox', from, to)
+      })
+      return saved ? null : 'The name could not be saved.'
+    } catch (err) {
+      console.error('renameOneLine failed', err)
+      return /exist/i.test(String(err))
+        ? `There is already a folder called ${wanted}.`
+        : 'The name could not be saved.'
+    }
+  },
+
   openAssetsView: async () => {
     // Refresh both: assets for the list, notes for fresh assetEmbeds (usage).
     await Promise.all([get().refreshAssets(), get().refreshNotes()])
@@ -7508,7 +7861,7 @@ export const useStore = create<Store>((set, get) => {
         // The .csv is gone — drop it and close any stale tab rather than leave
         // a grid pointed at a deleted file (and re-requesting it on every render).
         await get().forgetDatabase(csvPath)
-        return
+        return 'missing'
       }
       set((s) => ({ databases: { ...s.databases, [csvPath]: doc } }))
     } catch (err) {
@@ -7533,8 +7886,17 @@ export const useStore = create<Store>((set, get) => {
   openDatabase: async (csvPath) => {
     const isCurrent = captureNavigationContext()
     if (!isCurrent()) return
-    await get().loadDatabase(csvPath)
+    const outcome = await get().loadDatabase(csvPath)
     if (!isCurrent()) return
+    // Someone asked for this one, so a missing file needs an answer. The
+    // sidebar lists every `.base` folder, and one without its data.csv looked
+    // like any other database and did nothing when clicked (#1187). A restored
+    // tab goes through loadDatabase alone and still closes without a word.
+    if (outcome === 'missing') {
+      const { useToastStore } = await import('./lib/toast')
+      useToastStore.getState().addToast(missingDatabaseMessage(csvPath), 'error')
+      return
+    }
     // The load may have failed/forgotten a now-missing database — don't open an
     // empty tab for it.
     if (!get().databases[csvPath]) return
@@ -8765,7 +9127,7 @@ export const useStore = create<Store>((set, get) => {
     set({ showArchivedTasks: show })
     savePrefs(collectPrefs(get()))
   },
-  confirmArchiveNotes: async (paths) => {
+  confirmArchiveNotes: async (paths, folderName) => {
     const state = get()
     const targets = new Set(paths)
     // Open = not done, not cancelled, not forwarded; waiting and in-progress
@@ -8774,11 +9136,14 @@ export const useStore = create<Store>((set, get) => {
       (t) => targets.has(t.sourcePath) && !t.checked && !t.cancelled && !t.forwarded
     ).length
     if (open === 0) return true
-    const subject =
-      paths.length === 1 ? 'This note still has' : `These ${paths.length} notes still have`
+    const subject = folderName
+      ? `“${folderName}” still has`
+      : paths.length === 1
+        ? 'This note still has'
+        : `These ${paths.length} notes still have`
     const hidden = !state.showArchivedTasks
     return await confirmApp({
-      title: paths.length === 1 ? 'Archive note?' : 'Archive notes?',
+      title: folderName ? 'Archive folder?' : paths.length === 1 ? 'Archive note?' : 'Archive notes?',
       description: `${subject} ${open} open task${open === 1 ? '' : 's'}.${
         hidden ? ' Tasks from archived notes leave the Tasks views.' : ''
       } Archive anyway?`,
@@ -9808,6 +10173,7 @@ export const useStore = create<Store>((set, get) => {
   },
 
   retryFailedSaves: async (paths) => {
+    if (!paths && Object.values(get().oneLineDrafts).some((d) => d.failed)) void get().saveOneLines()
     const targets = paths ?? Object.keys(get().noteSaveErrors)
     await Promise.all(
       targets.map(async (path) => {
@@ -10939,6 +11305,11 @@ export const useStore = create<Store>((set, get) => {
     savePrefs(collectPrefs(get()))
     if (!on) closeAtlasTabsEverywhere()
   },
+  setOneLineEnabled: (on) => {
+    set({ oneLineEnabled: on })
+    savePrefs(collectPrefs(get()))
+    if (!on) closeOneLineTabsEverywhere()
+  },
   hideWorkflowPreset: (id) => {
     set((s) => ({
       hiddenWorkflowPresets: normalizeHiddenWorkflowPresets([...s.hiddenWorkflowPresets, id])
@@ -11189,6 +11560,23 @@ export const useStore = create<Store>((set, get) => {
   },
   setShowStatusBar: (on) => {
     set({ showStatusBar: on })
+    savePrefs(collectPrefs(get()))
+  },
+  setNoteToolsPinned: (open) => {
+    set({ noteToolsPinned: open })
+    savePrefs(collectPrefs(get()))
+  },
+  setSidePanelTab: (id) => {
+    if (get().sidePanelTab === id) return
+    set({ sidePanelTab: id })
+    savePrefs(collectPrefs(get()))
+  },
+  setPinnedSidePanel: (id) => {
+    set({ pinnedSidePanel: id })
+    savePrefs(collectPrefs(get()))
+  },
+  setInterfaceStyle: (style) => {
+    set({ interfaceStyle: style })
     savePrefs(collectPrefs(get()))
   },
   setDarkSidebar: (on) => {
@@ -12363,6 +12751,7 @@ export const useStore = create<Store>((set, get) => {
     // turned it off.
     if (isWorkflowsTabPath(path) && !s.workflowsEnabled) return
     if (isAtlasTabPath(path) && !s.atlasEnabled) return
+    if (isOneLineTabPath(path) && !s.oneLineEnabled) return
     // Tasks / Tags / Help / Trash tabs are virtual — add them without touching disk.
     if (isWorkspaceVirtualTabPath(path)) {
       set((cur) => {
@@ -12711,6 +13100,14 @@ export const useStore = create<Store>((set, get) => {
 
   renameFolder: async (folder, oldSubpath, requestedSubpath, hostIsCurrent) => {
     const settings = get().vaultSettings
+    const { oneLine } = settings
+    if (
+      get().oneLineEnabled &&
+      rewriteOneLineForRename(oneLine, folder, oldSubpath, requestedSubpath) !== oneLine &&
+      !canRenameOneLine(get())
+    ) {
+      throw new Error('This server is too old to keep another name for the journal. Update it first.')
+    }
     await renameFolderImpl(
       folder,
       oldSubpath,
@@ -12721,6 +13118,87 @@ export const useStore = create<Store>((set, get) => {
       },
       hostIsCurrent
     )
+  },
+
+  moveFolderToArea: async (folder, subpath, target) => {
+    const bridge = window.zen
+    if (!bridge.moveFolder || !canMoveFolders(get()))
+      throw new Error('This server is too old to archive a folder. Update it first.')
+    const isCurrent = captureFolderActionContext(get)
+    const canReconcile = isCurrent
+    const prefix = `${vaultRelativeFolderPath(folder, subpath, get().vaultSettings)}/`
+    if (target === 'archive') {
+      const paths = get().notes.filter((note) => note.path.startsWith(prefix)).map((note) => note.path)
+      const name = subpath.split('/').pop()!.replace(/\.base$/i, '')
+      if (!(await get().confirmArchiveNotes(paths, name)) || !isCurrent()) return false
+    }
+    if (inFlightTaskMutations.size > 0 || taskMutationQueues.size > 0)
+      throw new Error('Wait for pending task changes to finish before moving this folder')
+    await mutateFolderContents(get, prefix, isCurrent, canReconcile, async () => {
+      const steps = await bridge.moveFolder!(folder, subpath, target)
+      if (!canReconcile()) return null
+      noteIndexRequest += 1
+      taskIndexRevision += 1
+      assetIndexRequest += 1
+      set((s) => {
+        const follow = (state: Store, close: boolean): Store =>
+          steps.reduce<Store>((current, step) => {
+            const end = step.directory ? '/' : ''
+            return {
+              ...current,
+              ...rewriteFolderWorkspace(
+                current,
+                (close ? step.to : step.from) + end,
+                close ? null : step.to + end
+              )
+            }
+          }, state)
+        const moved = follow(s, false)
+        // An archived note's tab closes, so an archived folder's do; what is
+        // remembered about its notes stays with them.
+        const tabs = target === 'archive' ? follow(moved, true) : moved
+        const old = vaultRelativeFolderPath(folder, subpath, s.vaultSettings)
+        const next = vaultRelativeFolderPath(target, subpath, s.vaultSettings)
+        return {
+          ...moved,
+          paneLayout: tabs.paneLayout,
+          activePaneId: tabs.activePaneId,
+          noteContents: tabs.noteContents,
+          noteDirty: tabs.noteDirty,
+          databases: tabs.databases,
+          pinnedRefPath: tabs.pinnedRefPath,
+          linkPopover: tabs.linkPopover,
+          pendingJumpLocation: tabs.pendingJumpLocation,
+          selectedPath: tabs.selectedPath,
+          activeNote: tabs.activeNote,
+          activeDirty: tabs.activeDirty,
+          view:
+            s.view.kind === 'folder' &&
+            s.view.folder === folder &&
+            (s.view.subpath === subpath || s.view.subpath.startsWith(`${subpath}/`))
+              ? { kind: 'folder', folder, subpath: '' }
+              : s.view,
+          // The host saved these with the move; the next settings save here
+          // would otherwise write the old folder back.
+          vaultSettings: {
+            ...s.vaultSettings,
+            folderIcons: rekeyFolderMapForAreaMove(s.vaultSettings.folderIcons, folder, target, subpath),
+            folderColors: rekeyFolderMapForAreaMove(s.vaultSettings.folderColors, folder, target, subpath),
+            tasks: rewriteTasksFoldersForRename(s.vaultSettings.tasks, old, next),
+            templates: rewriteTemplateFolderForRename(s.vaultSettings.templates, old, next)
+          }
+        }
+      })
+      savePrefs(collectPrefs(get()))
+      writeManualOrder(get().vault?.root ?? '', get().manualNoteOrder)
+      await get().applyFavorites(
+        rewriteFavoritesForAreaMove(get().vaultSettings.favorites, folder, target, subpath, steps)
+      )
+      if (isCurrent()) await Promise.all([get().refreshNotes(), get().refreshAssets()])
+      return null
+    })
+    if (isCurrent() && tasksSurfaceVisible(get())) await get().refreshTasks()
+    return true
   },
 
   deleteFolder: async (folder, subpath, hostIsCurrent) => {
@@ -13488,6 +13966,9 @@ export const useStore = create<Store>((set, get) => {
   },
 
   flushDirtyNotes: async () => {
+    // Started first and waited for last: a closing window does not wait, and the
+    // notes below are written without a read.
+    const lines = Object.keys(get().oneLineDrafts).length > 0 ? get().saveOneLines() : null
     while (commentOperations.size > 0)
       await Promise.all([...commentOperations.values()].flatMap(operations => [...operations]))
     while (inFlightNoteWrites.size > 0) await Promise.all([...inFlightNoteWrites])
@@ -13502,11 +13983,23 @@ export const useStore = create<Store>((set, get) => {
     // has open lands in the buffer rather than on disk, so draining first is
     // what puts it in the set the sweep below persists.
     await drainTaskMutationQueues()
-    const dirtyPaths = Object.entries(get().noteDirty)
-      .filter(([, isDirty]) => isDirty)
-      .map(([path]) => path)
-    await Promise.all(dirtyPaths.map(async (path) => get().persistNote(path)))
-    if (Object.values(get().noteDirty).some(Boolean))
+    const persistDirty = (): Promise<unknown> =>
+      Promise.all(
+        Object.entries(get().noteDirty).flatMap(([path, isDirty]) =>
+          isDirty ? [get().persistNote(path)] : []
+        )
+      )
+    await persistDirty()
+    if (lines) {
+      await lines
+      // A line for a year note that is open landed in its buffer.
+      await persistDirty()
+    }
+    const root = get().vault?.root ?? null
+    if (
+      Object.values(get().noteDirty).some(Boolean) ||
+      Object.values(get().oneLineDrafts).some((draft) => draft.root === root)
+    )
       throw new Error('Notes still have unsaved changes. Save them before leaving the vault.')
   }
   }
@@ -13546,6 +14039,19 @@ function closeAtlasTabsEverywhere(): void {
   }))
 }
 
+/** Drop the One line a day tab from every pane when it is switched off. */
+function closeOneLineTabsEverywhere(): void {
+  const state = useStore.getState()
+  for (const leaf of allLeaves(state.paneLayout)) {
+    if (leaf.tabs.includes(ONE_LINE_TAB_PATH)) {
+      void state.closeTabInPane(leaf.id, ONE_LINE_TAB_PATH)
+    }
+  }
+  useStore.setState((s) => ({
+    closedTabStack: s.closedTabStack.filter((entry) => !isOneLineTabPath(entry.path))
+  }))
+}
+
 // --- Portable config file sync (desktop) ------------------------------------
 
 /** Apply an externally-changed portable config (synced dotfile / hand-edit)
@@ -13571,6 +14077,7 @@ function applyPortableConfig(next: AppConfigPortable): void {
   // the tab cleanup that setWorkflowsEnabled does has to be repeated here.
   if (!merged.workflowsEnabled) closeWorkflowsTabsEverywhere()
   if (!merged.atlasEnabled) closeAtlasTabsEverywhere()
+  if (!merged.oneLineEnabled) closeOneLineTabsEverywhere()
 }
 
 let configSyncInitialized = false

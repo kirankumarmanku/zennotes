@@ -1,4 +1,5 @@
 import { runNoteLifecycleAction, runNoteBatchAction, runEmptyTrash } from "../lib/note-lifecycle-actions";
+import { canMoveFolders, runFolderMove } from "../lib/folder-move";
 import {
   createContext,
   memo,
@@ -22,6 +23,7 @@ import {
   isTrashViewActive,
   isWorkflowsViewActive,
   isAtlasViewActive,
+  isOneLineViewActive,
   useStore,
 } from "../store";
 import { Button } from "./ui/Button";
@@ -37,21 +39,19 @@ import { findLeaf } from "../lib/pane-layout";
 import { isArchiveTabPath } from "@shared/archive";
 import { DENSITY, densityFromTweaks } from "@shared/overrides";
 import { isTrashTabPath } from "@shared/trash";
+import { oneLineName } from "@shared/one-line";
 import { isQuickNotesTabPath } from "@shared/quick-notes";
 import { resolveTemplateFolder } from "@shared/template-folder";
 import {
-  ArchiveIcon,
   ArrowUpRightIcon,
   CalendarIcon,
   ChevronRightIcon,
   CheckSquareIcon,
   CloseIcon,
   DatabaseIcon,
-  GalleryIcon,
   DocumentIcon,
   ExcalidrawIcon,
   ExpandAllIcon,
-  LinkIcon,
   PaperclipIcon,
   FolderPlusIcon,
   NotePlusIcon,
@@ -62,12 +62,16 @@ import {
   SettingsIcon,
   SortIcon,
   TargetIcon,
-  TrashIcon,
   WorkflowIcon,
   AtlasIcon,
   HomeIcon,
+  OneLineIcon,
+  HashIcon,
+  HelpIcon,
 } from "./icons";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
+import { tagMenuItems } from "./tag-menu-items";
+import { CompactSyncStatus } from "./StatusBar";
 import { ResizeHandle } from "./ResizeHandle";
 import { VaultBadge } from "./VaultBadge";
 import { confirmApp } from '../lib/confirm-requests'
@@ -167,7 +171,12 @@ import {
   subscribePublishedNoteChanges,
 } from "../lib/published-note-events";
 import { useToastStore } from "../lib/toast";
-import { chromeCarriesWindowDrag } from "../lib/window-chrome";
+import { MAC_WINDOW_BUTTONS_WIDTH } from "../lib/interface-style";
+import {
+  useChromeCarriesWindowDrag,
+  useMinimalInterface,
+  useWindowButtonsOverPage,
+} from "../lib/use-interface-style";
 
 const ACTIVE_TAG_PARSE_DELAY_MS = 220;
 const ACTIVE_TAG_PARSE_LARGE_BODY_CHARS = 120_000;
@@ -185,7 +194,6 @@ export function getPublishedNoteContextMenuItems({
   const items: ContextMenuItem[] = [
     {
       label: published ? "Manage published note…" : "Publish note…",
-      icon: <LinkIcon />,
       onSelect: onManage,
     },
   ];
@@ -509,6 +517,9 @@ export function Sidebar(): JSX.Element {
   const openAtlasView = useStore((s) => s.openAtlasView);
   const atlasViewActive = useStore(isAtlasViewActive);
   const atlasEnabled = useStore((s) => s.atlasEnabled);
+  const oneLineEnabled = useStore((s) => s.oneLineEnabled);
+  const oneLineViewActive = useStore(isOneLineViewActive);
+  const openOneLineView = useStore((s) => s.openOneLineView);
   const openQuickNotesView = useStore((s) => s.openQuickNotesView);
   const quickNotesViewActive = useStore(isQuickNotesViewActive);
   const openMeetingsView = useStore((s) => s.openMeetingsView);
@@ -530,8 +541,6 @@ export function Sidebar(): JSX.Element {
   const assetCount = useStore((s) => s.assetFiles.length);
   const openTagView = useStore((s) => s.openTagView);
   const selectedTags = useStore((s) => s.selectedTags);
-  const setSelectedTags = useStore((s) => s.setSelectedTags);
-  const toggleTagSelection = useStore((s) => s.toggleTagSelection);
   const tagsViewActive = useStore(isTagsViewActive);
   const setSearchOpen = useStore((s) => s.setSearchOpen);
   const createAndOpen = useStore((s) => s.createAndOpen);
@@ -552,8 +561,6 @@ export function Sidebar(): JSX.Element {
   const toggleSidebar = useStore((s) => s.toggleSidebar);
   const setFocusedPanel = useStore((s) => s.setFocusedPanel);
   const setSettingsOpen = useStore((s) => s.setSettingsOpen);
-  const renameTag = useStore((s) => s.renameTag);
-  const deleteTag = useStore((s) => s.deleteTag);
   const tagsCollapsed = useStore((s) => s.tagsCollapsed);
   const setTagsCollapsed = useStore((s) => s.setTagsCollapsed);
   const nestedTags = useStore((s) => s.nestedTags);
@@ -562,6 +569,7 @@ export function Sidebar(): JSX.Element {
   const showSidebarChevrons = useStore((s) => s.showSidebarChevrons);
   const createFolderAction = useStore((s) => s.createFolder);
   const renameFolderAction = useStore((s) => s.renameFolder);
+  const moveFolderToArea = useStore((s) => s.moveFolderToArea);
   const deleteFolderAction = useStore((s) => s.deleteFolder);
   const duplicateFolderAction = useStore((s) => s.duplicateFolder);
   const revealFolderAction = useStore((s) => s.revealFolder);
@@ -571,7 +579,10 @@ export function Sidebar(): JSX.Element {
   const moveAsset = useStore((s) => s.moveAsset);
   const deleteAssetAction = useStore((s) => s.deleteAsset);
   const sidebarWidth = useStore((s) => s.sidebarWidth);
-  const showWindowTitleBar = useStore((s) => s.showWindowTitleBar);
+  const minimal = useMinimalInterface();
+  const dragsWindow = useChromeCarriesWindowDrag();
+  const underWindowButtons = useWindowButtonsOverPage() === "left";
+  const tagsPanelOpen = useStore((s) => s.tagsPanelOpen);
   const setSidebarWidth = useStore((s) => s.setSidebarWidth);
   // Footer degrade ladder (#539). The width is the pref, which is exactly the
   // rendered width (the aside is fixed-width and shrink-0), so this stays a
@@ -1781,7 +1792,6 @@ export function Sidebar(): JSX.Element {
     if (archivableNotes.length > 0) {
       items.push({
         label: `Move ${archivableNotes.length} note${archivableNotes.length === 1 ? "" : "s"} to ${folderLabels.archive}`,
-        icon: <ArchiveIcon />,
         onSelect: async () => {
           if (await runNoteBatchAction(archivableNotes.map(note => note.path), "archive")) clearSelection();
         },
@@ -1791,7 +1801,6 @@ export function Sidebar(): JSX.Element {
     if (archivedNotes.length > 0) {
       items.push({
         label: `Move ${archivedNotes.length} archived note${archivedNotes.length === 1 ? "" : "s"} to ${folderLabels.inbox}`,
-        icon: <ArrowUpRightIcon />,
         onSelect: async () => {
           if (await runNoteBatchAction(archivedNotes.map(note => note.path), "restore")) clearSelection();
         },
@@ -1801,7 +1810,6 @@ export function Sidebar(): JSX.Element {
     if (liveNotes.length > 0) {
       items.push({
         label: `Move ${liveNotes.length} note${liveNotes.length === 1 ? "" : "s"} to ${folderLabels.trash}`,
-        icon: <TrashIcon />,
         danger: true,
         onSelect: async () => {
           if (await runNoteBatchAction(liveNotes.map(note => note.path), "trash")) clearSelection();
@@ -1812,14 +1820,12 @@ export function Sidebar(): JSX.Element {
     if (trashedNotes.length > 0) {
       items.push({
         label: `Restore ${trashedNotes.length} note${trashedNotes.length === 1 ? "" : "s"}`,
-        icon: <ArrowUpRightIcon />,
         onSelect: async () => {
           if (await runNoteBatchAction(trashedNotes.map(note => note.path), "restore")) clearSelection();
         },
       });
       items.push({
         label: `Delete ${trashedNotes.length} note${trashedNotes.length === 1 ? "" : "s"} permanently`,
-        icon: <TrashIcon />,
         danger: true,
         onSelect: async () => {
           if (await runNoteBatchAction(trashedNotes.map(note => note.path), "delete")) clearSelection();
@@ -1841,6 +1847,18 @@ export function Sidebar(): JSX.Element {
           } catch (err) {
             window.alert((err as Error).message);
           }
+        },
+      });
+    }
+
+    const archivableFolders = canMoveFolders(useStore.getState())
+      ? selectedFolderItems.filter((folder) => folder.folder === "inbox" && folder.subpath)
+      : [];
+    if (archivableFolders.length > 0) {
+      items.push({
+        label: `Move ${archivableFolders.length} folder${archivableFolders.length === 1 ? "" : "s"} to ${folderLabels.archive}`,
+        onSelect: async () => {
+          if (await runFolderMove(moveFolderToArea, archivableFolders, "archive")) clearSelection();
         },
       });
     }
@@ -1883,6 +1901,7 @@ export function Sidebar(): JSX.Element {
   }, [
     allFolders,
     deleteFolderAction,
+    moveFolderToArea,
     folderLabels.archive,
     folderLabels.inbox,
     folderLabels.trash,
@@ -1933,7 +1952,6 @@ export function Sidebar(): JSX.Element {
       return [
         {
           label: `Empty ${folderLabels.trash}…`,
-          icon: <TrashIcon />,
           danger: true,
           disabled: trashCount === 0,
           onSelect: runEmptyTrash,
@@ -1950,7 +1968,6 @@ export function Sidebar(): JSX.Element {
     if (!isTop && isFormDirName(subpath.split("/").slice(-1)[0])) {
       items.push({
         label: "Open database",
-        icon: <DatabaseIcon />,
         onSelect: async () => {
           const csvPath = csvPathForFormDir(
             vaultRelativeFolderPath(folder, subpath, vaultSettings),
@@ -2012,7 +2029,6 @@ export function Sidebar(): JSX.Element {
     if (!isFormDirName(subpath.split("/").slice(-1)[0])) {
       items.push({
         label: "Open as Gallery",
-        icon: <GalleryIcon />,
         onSelect: async () => {
           await openFolderGallery(folder, subpath);
         },
@@ -2098,7 +2114,6 @@ export function Sidebar(): JSX.Element {
       ) {
         items.push({
           label: "Reveal Original Location",
-          icon: <ArrowUpRightIcon />,
           onSelect: async () => {
             await window.zen.revealFolderTarget(folder, subpath);
           },
@@ -2207,6 +2222,14 @@ export function Sidebar(): JSX.Element {
           }
         },
       });
+      if (folder === "inbox" && canMoveFolders(useStore.getState())) {
+        items.push({
+          label: `Move to ${folderLabels.archive}`,
+          onSelect: async () => {
+            await runFolderMove(moveFolderToArea, [{ folder, subpath }], "archive");
+          },
+        });
+      }
       items.push({
         label: isDb ? "Delete database…" : "Delete folder…",
         danger: true,
@@ -2247,6 +2270,7 @@ export function Sidebar(): JSX.Element {
     createFolderAction,
     renameFolderAction,
     deleteFolderAction,
+    moveFolderToArea,
     duplicateFolderAction,
     canRevealInFileManager,
     absolutePathLabel,
@@ -2498,7 +2522,6 @@ export function Sidebar(): JSX.Element {
       if (n.isSymlink) {
         items.push({
           label: "Reveal Original Location",
-          icon: <ArrowUpRightIcon />,
           onSelect: async () => {
             await window.zen.revealNoteTarget(n.path);
           },
@@ -2509,14 +2532,12 @@ export function Sidebar(): JSX.Element {
     if (n.folder === "inbox" || n.folder === "quick") {
       items.push({
         label: folderLabels.archive,
-        icon: <ArchiveIcon />,
         onSelect: async () => {
           await runNoteLifecycleAction(n.path, "archive");
         },
       });
       items.push({
         label: `Move to ${folderLabels.trash}`,
-        icon: <TrashIcon />,
         danger: true,
         onSelect: async () => {
           await runNoteLifecycleAction(n.path, "trash");
@@ -2525,14 +2546,12 @@ export function Sidebar(): JSX.Element {
     } else if (n.folder === "archive") {
       items.push({
         label: `Move to ${folderLabels.inbox}`,
-        icon: <ArrowUpRightIcon />,
         onSelect: async () => {
           await runNoteLifecycleAction(n.path, "restore");
         },
       });
       items.push({
         label: `Move to ${folderLabels.trash}`,
-        icon: <TrashIcon />,
         danger: true,
         onSelect: async () => {
           await runNoteLifecycleAction(n.path, "trash");
@@ -2541,14 +2560,12 @@ export function Sidebar(): JSX.Element {
     } else {
       items.push({
         label: "Restore",
-        icon: <ArrowUpRightIcon />,
         onSelect: async () => {
           await runNoteLifecycleAction(n.path, "restore");
         },
       });
       items.push({
         label: "Delete Permanently",
-        icon: <TrashIcon />,
         danger: true,
         onSelect: async () => {
           await runNoteLifecycleAction(n.path, "delete");
@@ -2678,7 +2695,6 @@ export function Sidebar(): JSX.Element {
       items.push({ kind: "separator" });
       items.push({
         label: "Delete Asset…",
-        icon: <TrashIcon />,
         danger: true,
         onSelect: async () => {
           const ok = await confirmApp({
@@ -2706,79 +2722,6 @@ export function Sidebar(): JSX.Element {
     openNoteInTab,
     refreshAssets,
     deleteAssetAction,
-  ]);
-
-  const tagMenuItems = useMemo<ContextMenuItem[]>(() => {
-    if (!tagMenu) return [];
-    const tag = tagMenu.tag;
-    // When the Tags view is filtering, offer selection actions up top so the
-    // sidebar can clear the filter without hunting for each chip's ×. (#356)
-    const selectionItems: ContextMenuItem[] =
-      tagsViewActive && selectedTags.length > 0
-        ? [
-            ...(selectedTags.includes(tag)
-              ? [{ label: `Deselect #${tag}`, onSelect: () => toggleTagSelection(tag) }]
-              : []),
-            ...(selectedTags.length > 1
-              ? [{ label: "Unselect others", onSelect: () => setSelectedTags([tag]) }]
-              : []),
-            { label: "Clear all tags", onSelect: () => setSelectedTags([]) },
-            { kind: "separator" },
-          ]
-        : [];
-    return [
-      ...selectionItems,
-      {
-        label: `Copy #${tag}`,
-        onSelect: async () => {
-          await navigator.clipboard.writeText(`#${tag}`);
-        },
-      },
-      {
-        label: "Rename tag…",
-        onSelect: async () => {
-          const next = await promptApp({
-            title: `Rename #${tag}`,
-            initialValue: tag,
-            okLabel: "Rename",
-            validate: (v) => {
-              const clean = v.replace(/^#/, "").trim();
-              if (!/^[a-zA-Z][\w\-/]*$/.test(clean)) {
-                return "Tag must start with a letter and contain only letters, digits, -, _, or /";
-              }
-              return null;
-            },
-          });
-          if (!next) return;
-          const clean = next.replace(/^#/, "").trim();
-          if (!clean || clean === tag) return;
-          await renameTag(tag, clean);
-        },
-      },
-      { kind: "separator" },
-      {
-        label: "Delete tag from all notes",
-        danger: true,
-        onSelect: async () => {
-          const ok = await confirmApp({
-            title: `Remove #${tag} from every note that contains it?`,
-            description: "The notes themselves are left intact.",
-            confirmLabel: "Remove tag",
-            danger: true,
-          });
-          if (!ok) return;
-          await deleteTag(tag);
-        },
-      },
-    ];
-  }, [
-    tagMenu,
-    renameTag,
-    deleteTag,
-    tagsViewActive,
-    selectedTags,
-    setSelectedTags,
-    toggleTagSelection,
   ]);
 
   const vaultMenuItems = useMemo<ContextMenuItem[]>(() => {
@@ -3207,7 +3150,7 @@ export function Sidebar(): JSX.Element {
       // question only Vim mode asks; a click into the sidebar with Vim off
       // used to draw it too, and read as a terminal to people who never use
       // the keys it stands for.
-      className={`glass-sidebar relative flex shrink-0 flex-col pt-3${isSidebarFocused && vimMode ? " panel-focused" : ""}`}
+      className={`glass-sidebar relative flex shrink-0 flex-col ${minimal ? "pt-1" : "pt-3"}${isSidebarFocused && vimMode ? " panel-focused" : ""}`}
       style={{ width: sidebarWidth }}
       // Programmatic focus target for focusSidebarPanel (the Focus Sidebar
       // command); -1 keeps it out of the tab order.
@@ -3223,11 +3166,13 @@ export function Sidebar(): JSX.Element {
       <div
         // -mt-3 pt-3 pulls the drag into the aside's top padding, the strip a
         // hidden title bar left behind.
-        className={`flex items-center justify-between px-3 pb-3${
-          chromeCarriesWindowDrag(showWindowTitleBar, window.zen.getAppInfo().runtime)
-            ? " drag-region -mt-3 pt-3"
-            : ""
-        }`}
+        className={
+          minimal
+            ? `mb-1 flex h-10 shrink-0 items-center justify-between px-3${dragsWindow ? " drag-region" : ""}`
+            : `flex items-center justify-between px-3 pb-3${dragsWindow ? " drag-region -mt-3 pt-3" : ""}`
+        }
+        // The macOS window buttons share this row in the minimal interface.
+        style={underWindowButtons ? { paddingLeft: MAC_WINDOW_BUTTONS_WIDTH } : undefined}
       >
         {canSwitchVaults ? (
           <button
@@ -3243,12 +3188,12 @@ export function Sidebar(): JSX.Element {
             data-sidebar-idx={vaultHeaderIdx}
             data-sidebar-type="vault"
           >
-            <VaultBadge name={headerVaultName} size={28} />
+            <VaultBadge name={headerVaultName} size={minimal ? 20 : 28} />
             <div className="min-w-0 flex-1">
               <div className="truncate text-sm font-medium text-ink-800">
                 {headerVaultName}
               </div>
-              {workspaceMode === "remote" && (
+              {workspaceMode === "remote" && !minimal && (
                 <div className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-500">
                   <span className="inline-flex items-center gap-1 rounded-full border border-paper-300/70 bg-paper-100/80 px-1.5 py-0.5 font-medium text-ink-700">
                     <ArrowUpRightIcon className="h-3 w-3" />
@@ -3258,16 +3203,21 @@ export function Sidebar(): JSX.Element {
                 </div>
               )}
             </div>
-            <ChevronRightIcon className="h-3.5 w-3.5 rotate-90 text-ink-400 transition-colors group-hover:text-ink-700" />
+            {minimal && workspaceMode === "remote" && <RemotePill label={remoteLabel} />}
+            {/* The minimal row is shared with the window buttons: the name
+                needs the room more than the arrow does. */}
+            {!minimal && (
+              <ChevronRightIcon className="h-3.5 w-3.5 rotate-90 text-ink-400 transition-colors group-hover:text-ink-700" />
+            )}
           </button>
         ) : (
           <div className="flex min-w-0 items-center gap-2">
-            <VaultBadge name={headerVaultName} size={28} />
+            <VaultBadge name={headerVaultName} size={minimal ? 20 : 28} />
             <div className="min-w-0">
               <div className="truncate text-sm font-medium text-ink-800">
                 {headerVaultName}
               </div>
-              {workspaceMode === "remote" && (
+              {workspaceMode === "remote" && !minimal && (
                 <div className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-500">
                   <span className="inline-flex items-center gap-1 rounded-full border border-paper-300/70 bg-paper-100/80 px-1.5 py-0.5 font-medium text-ink-700">
                     <ArrowUpRightIcon className="h-3 w-3" />
@@ -3277,9 +3227,11 @@ export function Sidebar(): JSX.Element {
                 </div>
               )}
             </div>
+            {minimal && workspaceMode === "remote" && <RemotePill label={remoteLabel} />}
           </div>
         )}
-        <div className="flex items-center gap-0.5">
+        <div className="flex shrink-0 items-center gap-0.5">
+          {minimal && <CompactSyncStatus />}
           <IconBtn
             title="Home"
             onClick={() => goHome()}
@@ -3311,7 +3263,12 @@ export function Sidebar(): JSX.Element {
       {/* Search + toolbar on one row. flex-wrap: on a narrow sidebar the
        *  icon strip drops to its own line under the search field instead of
        *  overflowing through the border (#539). */}
-      <div className="flex flex-wrap items-center gap-1 px-3">
+      <div
+        className="flex flex-wrap items-center gap-1 px-3"
+        // Too narrow for the tools to slide over the field, they keep a line
+        // of their own (styles/index.css).
+        data-sidebar-search={sidebarWidth >= 232 ? "overlay" : "stacked"}
+      >
         <button
           onClick={() => setSearchOpen(true)}
           className="group flex h-7 flex-1 min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm text-ink-700 transition-colors hover:bg-paper-200/70 hover:text-ink-900"
@@ -3594,6 +3551,19 @@ export function Sidebar(): JSX.Element {
           )}
 
           {/* Same skip-before-props trick as Workflows above. */}
+          {oneLineEnabled && (
+            <TaskSidebarRow
+              active={oneLineViewActive}
+              onClick={() => void openOneLineView()}
+              label={oneLineName(vaultSettings)}
+              icon={<OneLineIcon width={12} height={12} strokeWidth={2.15} />}
+              sidebarType="workflows"
+              sidebarIdx={idxCounter.current.value++}
+              vimHighlight={vimCursor === idxCounter.current.value - 1}
+              sidebarFocused={cursorDrawn}
+            />
+          )}
+
           {atlasEnabled && (
             <TaskSidebarRow
               active={atlasViewActive}
@@ -3775,7 +3745,7 @@ export function Sidebar(): JSX.Element {
 
           {/* Tags pinned to the bottom of the tree, directly above System
               (mt-auto absorbs the free space above them). */}
-          {tags.length > 0 && (
+          {tags.length > 0 && !minimal && (
             <div className="mt-auto pt-4">
               <button
                 type="button"
@@ -3961,7 +3931,7 @@ export function Sidebar(): JSX.Element {
 
           {/* System (Archive / Trash / Assets) sits just below Tags. When there
               are no tags above it, it carries the bottom-anchoring itself. */}
-          <div className={tags.length > 0 ? "pt-4" : "mt-auto pt-4"}>
+          {!minimal && <div className={tags.length > 0 ? "pt-4" : "mt-auto pt-4"}>
             <SidebarSectionHeading label="System" />
               <SystemRow
                 icon={resolveFolderIconOption("archive", "", vaultSettings.folderIcons).icon}
@@ -4003,7 +3973,7 @@ export function Sidebar(): JSX.Element {
                 sidebarFocused={cursorDrawn}
                 sidebarType="assets"
               />
-            </div>
+            </div>}
         </div>
       </div>
 
@@ -4017,7 +3987,82 @@ export function Sidebar(): JSX.Element {
        *  widths the row degrades instead of painting labels over each other
        *  (#539): first the count folds into the Files tooltip, then the
        *  labels drop and the icons stand alone. */}
-      <div
+      {minimal && (
+        <div data-sidebar-icon-line className="flex h-10 shrink-0 items-center gap-0.5 px-2">
+          <IconLineButton
+            type="tags"
+            label="Tags"
+            count={tags.length}
+            icon={<HashIcon />}
+            active={tagsViewActive || tagsPanelOpen}
+            expanded={tagsPanelOpen}
+            onClick={(e) => {
+              if (tagsPanelOpen) {
+                useStore.getState().closeTagsPanel();
+                return;
+              }
+              const { left, top, bottom } = e.currentTarget.getBoundingClientRect();
+              useStore.getState().openTagsPanel({ left, top, bottom });
+            }}
+            sidebarIdx={idxCounter.current.value++}
+            vimHighlight={vimCursor === idxCounter.current.value - 1}
+          />
+          <IconLineButton
+            type="archive"
+            label={folderLabels.archive}
+            count={countNotesInTree(trees.archive)}
+            icon={resolveFolderIconOption("archive", "", vaultSettings.folderIcons).icon}
+            active={
+              archiveViewActive ||
+              (view.kind === "folder" && view.folder === "archive") ||
+              !!selectedPath?.startsWith("archive/")
+            }
+            onClick={() => void openArchiveView()}
+            onContextMenu={(e) => openFolderMenu(e, "archive", "")}
+            sidebarIdx={idxCounter.current.value++}
+            vimHighlight={vimCursor === idxCounter.current.value - 1}
+          />
+          <IconLineButton
+            type="trash"
+            label={folderLabels.trash}
+            count={countNotesInTree(trees.trash)}
+            icon={resolveFolderIconOption("trash", "", vaultSettings.folderIcons).icon}
+            active={trashViewActive || !!selectedPath?.startsWith("trash/")}
+            onClick={() => void openTrashView()}
+            onContextMenu={(e) => openFolderMenu(e, "trash", "")}
+            sidebarIdx={idxCounter.current.value++}
+            vimHighlight={vimCursor === idxCounter.current.value - 1}
+          />
+          <IconLineButton
+            type="assets"
+            label="Assets"
+            count={assetCount}
+            icon={<PaperclipIcon />}
+            active={assetsViewActive}
+            onClick={() => void openAssetsView()}
+            onContextMenu={openAssetsRowMenu}
+            sidebarIdx={idxCounter.current.value++}
+            vimHighlight={vimCursor === idxCounter.current.value - 1}
+          />
+          <div className="flex-1" />
+          <IconLineButton
+            type="help"
+            label="Help"
+            alignEnd
+            icon={<HelpIcon />}
+            active={helpViewActive}
+            onClick={() => void openHelpView()}
+            sidebarIdx={idxCounter.current.value++}
+            vimHighlight={vimCursor === idxCounter.current.value - 1}
+          />
+          <IconLineSettings
+            onClick={() => setSettingsOpen(true)}
+            sidebarIdx={idxCounter.current.value++}
+            vimHighlight={vimCursor === idxCounter.current.value - 1}
+          />
+        </div>
+      )}
+      {!minimal && <div
         className="mt-2 grid h-16 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 px-3"
         style={{ borderTop: "1px solid var(--glass-stroke)" }}
       >
@@ -4055,13 +4100,13 @@ export function Sidebar(): JSX.Element {
           sidebarFocused={cursorDrawn}
           sidebarData={{ type: "settings" }}
         />
-      </div>
+      </div>}
 
       {tagMenu && (
         <ContextMenu
           x={tagMenu.x}
           y={tagMenu.y}
-          items={tagMenuItems}
+          items={tagMenuItems(tagMenu.tag)}
           onClose={() => setTagMenu(null)}
         />
       )}
@@ -4110,6 +4155,11 @@ export function Sidebar(): JSX.Element {
             };
             return [
               { label: "Open Assets", onSelect: () => void openAssetsView() },
+              // The footer's Files button, which the minimal sidebar has no
+              // room for.
+              ...(minimal && hasAssetsDir && canRevealInFileManager
+                ? [{ label: `Show in ${fileManagerName()}`, onSelect: () => void revealAssetsDir() }]
+                : []),
               { kind: "separator" as const },
               sortItem("name", "name"),
               sortItem("type", "type"),
@@ -5518,6 +5568,7 @@ const NoteLeaf = memo(function NoteLeaf({
           <ExcalidrawIcon width={14} height={14} />
         ) : (
           <svg
+            data-default-glyph
             width="14"
             height="14"
             viewBox="0 0 24 24"
@@ -6276,6 +6327,115 @@ function SidebarSettingsAction(
       title={title}
       badgeLabel={appUpdateBadgeLabel(appUpdateState) ?? undefined}
     />
+  );
+}
+
+interface IconLineButtonProps {
+  /** `data-sidebar-type`: what Enter on it does in VimNav. */
+  type: string;
+  label: string;
+  count?: number;
+  icon: JSX.Element;
+  active?: boolean;
+  /** For a button that opens a panel: whether it is open. */
+  expanded?: boolean;
+  /** The tooltip grows leftwards, for buttons at the sidebar's end. */
+  alignEnd?: boolean;
+  dot?: boolean;
+  onClick: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  onContextMenu?: (e: React.MouseEvent) => void;
+  sidebarIdx: number;
+  vimHighlight: boolean;
+}
+
+/**
+ * One icon of the line at the foot of the minimal sidebar, in place of the
+ * Tags and System sections and the footer. Its name and count are the tooltip.
+ */
+function IconLineButton({
+  type,
+  label,
+  count,
+  icon,
+  active,
+  expanded,
+  alignEnd,
+  dot,
+  onClick,
+  onContextMenu,
+  sidebarIdx,
+  vimHighlight,
+}: IconLineButtonProps): JSX.Element {
+  const title = count === undefined ? label : `${label} · ${count}`;
+  return (
+    <button
+      type="button"
+      aria-label={title}
+      aria-expanded={expanded}
+      data-sidebar-idx={sidebarIdx}
+      data-sidebar-type={type}
+      data-tags-toggle={type === "tags" ? "" : undefined}
+      onClick={onClick}
+      onContextMenu={onContextMenu}
+      className={[
+        "group relative flex h-7 w-8 shrink-0 items-center justify-center rounded-md outline-none transition-colors focus-visible:ring-2 focus-visible:ring-accent/40",
+        active
+          ? vimHighlight
+            ? "vim-cursor-on-active bg-paper-300/70 text-ink-900"
+            : "bg-paper-300/70 text-ink-900"
+          : vimHighlight
+            ? "vim-cursor"
+            : "text-ink-500 hover:bg-paper-200/70 hover:text-ink-900",
+      ].join(" ")}
+    >
+      <span className="pointer-events-none relative flex h-4 w-4 items-center justify-center">
+        {icon}
+        {dot && (
+          <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-accent" />
+        )}
+      </span>
+      {!expanded && (
+        <span
+          className={[
+            "pointer-events-none absolute bottom-full z-20 mb-1 hidden whitespace-nowrap rounded-md border border-paper-300 bg-paper-50 px-2 py-1 text-xs font-medium text-ink-800 shadow-panel group-hover:block group-focus-visible:block",
+            // The Vim cursor has no pointer to hover with, so it names its icon.
+            vimHighlight ? "!block" : "",
+            alignEnd ? "right-0" : "left-0",
+          ].join(" ")}
+        >
+          {title}
+        </span>
+      )}
+    </button>
+  );
+}
+
+/** Settings on the icon line: a leaf for the updater state, as above (#868). */
+function IconLineSettings(
+  props: Pick<IconLineButtonProps, "onClick" | "sidebarIdx" | "vimHighlight">,
+): JSX.Element {
+  const badge = appUpdateBadgeLabel(useAppUpdateState());
+  return (
+    <IconLineButton
+      {...props}
+      type="settings"
+      label={badge ? `Settings · ${badge}` : "Settings"}
+      icon={<SettingsIcon />}
+      dot={badge !== null}
+      alignEnd
+    />
+  );
+}
+
+/** Says a vault lives on a server, in the minimal sidebar's one-line header. */
+function RemotePill({ label }: { label: string }): JSX.Element {
+  return (
+    <span
+      title={label}
+      className="shrink-0 rounded-full border border-paper-300/70 px-1.5 text-2xs font-medium text-ink-500"
+    >
+      Remote
+    </span>
   );
 }
 

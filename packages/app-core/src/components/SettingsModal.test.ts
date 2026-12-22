@@ -249,6 +249,7 @@ describe("SettingsModal date note directories", () => {
         checkForAppUpdates: vi
           .fn()
           .mockResolvedValue({ phase: "idle", message: "Manual check" }),
+        getQuickCaptureHotkey: vi.fn().mockResolvedValue(""),
       },
     });
     Object.defineProperty(window, "matchMedia", {
@@ -320,6 +321,28 @@ describe("SettingsModal date note directories", () => {
     expect(toggle?.getAttribute("aria-checked")).toBe("true");
     await act(async () => toggle!.click());
     expect(mocks.state.setShowStatusBar).toHaveBeenCalledWith(false);
+  });
+
+  it("gives Vim and each feature a page of its own, named in the navigation", async () => {
+    await act(async () => root.render(createElement(SettingsModal)));
+    const open = async (title: string): Promise<void> => {
+      const row = [...host.querySelectorAll<HTMLButtonElement>("aside button")].find(
+        (button) => button.textContent?.trim() === title,
+      );
+      expect(row, title).toBeTruthy();
+      await act(async () => row!.click());
+    };
+    for (const [title, settingId] of [
+      ["Vim", "vim-mode"],
+      ["One line a day", "one-line-enabled"],
+      ["Quick Notes", "quick-capture-hotkey"],
+      ["Atlas", "atlas-enabled"],
+      ["Workflows", "workflows-enabled"],
+    ]) {
+      await open(title);
+      expect(host.querySelector(`[data-settings-search-id="${settingId}"]`), title).toBeTruthy();
+      expect(host.querySelector('[role="tab"]'), title).toBeNull();
+    }
   });
 
   it("names the sub-tab a search result opens, so a phone can hide the ones it hides", async () => {
@@ -434,6 +457,35 @@ describe("SettingsModal date note directories", () => {
     root = createRoot(host);
     Object.assign(window.zen, { setTaskReminders: vi.fn() });
     expect(await openTasksPage()).toEqual({ found: true, rows: 2 });
+  });
+
+  it("puts a name back with Escape and saves it on leaving the field", async () => {
+    const renameOneLine = vi.fn().mockResolvedValue(null);
+    Object.assign(mocks.state, { oneLineEnabled: true, renameOneLine });
+    await act(async () => root.render(createElement(SettingsModal)));
+    const search = host.querySelector<HTMLInputElement>('input[placeholder="Search settings…"]')!;
+    await act(async () => changeInput(search, "one line a day name"));
+    const result = [...host.querySelectorAll<HTMLButtonElement>("aside nav button")].find(
+      (button) => button.textContent?.includes("One line a day name"),
+    );
+    await act(async () => result!.click());
+    const field = host.querySelector<HTMLInputElement>('[data-settings-search-id="one-line-name"] input')!;
+    const write = async (text: string): Promise<void> => {
+      await act(async () => field.focus());
+      await act(async () => changeInput(field, text));
+    };
+    await write("Trash");
+    // Only the field's part: past it, Escape closes Settings.
+    document.body.addEventListener("keydown", (e) => e.stopPropagation(), { once: true });
+    await act(async () =>
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+    );
+    expect(document.activeElement).not.toBe(field);
+    expect(renameOneLine).not.toHaveBeenCalled();
+    expect(field.value).toBe("One line a day");
+    await write("Moments");
+    await act(async () => field.blur());
+    expect(renameOneLine).toHaveBeenCalledExactlyOnceWith("Moments");
   });
 
   it("finds the template folder and picks it from the vault's folders (#1024)", async () => {

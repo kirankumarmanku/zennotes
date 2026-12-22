@@ -78,6 +78,7 @@ export const PORTABLE_PREF_KEYS = [
   'themeMode',
   'enabledOverrides',
   'themeTweaks',
+  'interfaceStyle',
   'darkSidebar',
   'showWindowTitleBar',
   'showStatusBar',
@@ -95,6 +96,7 @@ export const PORTABLE_PREF_KEYS = [
   'workflowEventTriggers',
   'hiddenWorkflowPresets',
   'atlasEnabled',
+  'oneLineEnabled',
   // view
   'systemFolderLabels',
   'noteSortOrder',

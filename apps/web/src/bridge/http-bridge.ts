@@ -49,6 +49,7 @@ import type {
   ExternalFileContent,
   ExternalFileLink,
   FolderEntry,
+  FolderMoveStep,
   ImportedAsset,
   LinkMetadata,
   LocalVaultEntry,
@@ -79,6 +80,7 @@ import type {
 import type { VaultTask } from '@shared/tasks'
 import { createDatabaseOps, type DatabaseVaultLayout } from '@shared/database-ops'
 import { isUnknownRouteResponse, parseServerErrorBody } from '@shared/server-error-shape'
+import { sayOneLine } from '@shared/one-line'
 import { pastedImageFilename } from '@shared/pasted-image'
 import { createAbsenceAwareReader } from '@shared/remote-absence'
 import { createUnsplashClient } from '@shared/unsplash'
@@ -110,6 +112,8 @@ const WEB_CAPABILITIES: ZenCapabilities = {
   supportsCliInstall: false,
   supportsCustomTemplates: false,
   supportsTemplateFolder: false,
+  supportsOneLineFolder: false,
+  supportsFolderMove: false,
   supportsCustomCodeLanguages: false,
   supportsWorkflows: false
 }
@@ -365,7 +369,7 @@ function getVaultSettings(): Promise<VaultSettings> {
 function setVaultSettings(next: VaultSettings): Promise<VaultSettings> {
   return jsonRequest<VaultSettings>('/vault/settings', {
     method: 'POST',
-    body: next as unknown as Record<string, unknown>
+    body: sayOneLine(next) as unknown as Record<string, unknown>
   })
 }
 
@@ -719,6 +723,17 @@ function renameFolder(
     method: 'POST',
     body: { folder, oldSubpath, newSubpath }
   }).then(r => r.subpath)
+}
+
+function moveFolder(
+  folder: NoteFolder,
+  subpath: string,
+  target: NoteFolder
+): Promise<FolderMoveStep[]> {
+  return jsonRequest<{ steps: FolderMoveStep[] }>('/folders/move', {
+    method: 'POST',
+    body: { folder, subpath, targetFolder: target }
+  }).then(r => r.steps)
 }
 
 function deleteFolder(folder: NoteFolder, subpath: string): Promise<void> {
@@ -1559,7 +1574,9 @@ export const httpBridge: ZenBridge = {
     supportsCustomTemplates: lastServerCapabilities?.supportsCustomTemplates === true,
     // The server keeps vault.json's template folder from 2.80 (#1024); an
     // older one drops it on every settings save, so Settings hides the row.
-    supportsTemplateFolder: lastServerCapabilities?.supportsTemplateFolder === true
+    supportsTemplateFolder: lastServerCapabilities?.supportsTemplateFolder === true,
+    supportsOneLineFolder: lastServerCapabilities?.supportsOneLineFolder === true,
+    supportsFolderMove: lastServerCapabilities?.supportsFolderMove === true
   }),
   getAppInfo: (): ZenAppInfo => WEB_APP_INFO,
   platform,
@@ -1704,6 +1721,7 @@ export const httpBridge: ZenBridge = {
   emptyDeletedAssets,
   createFolder,
   renameFolder,
+  moveFolder,
   deleteFolder,
   duplicateFolder,
   revealFolder,

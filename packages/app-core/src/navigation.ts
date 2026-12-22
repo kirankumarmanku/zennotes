@@ -116,7 +116,7 @@ export function openTodayDailyNote(): Promise<void> {
   return captureNavigationContext()() ? useStore.getState().openTodayDailyNote() : Promise.resolve()
 }
 
-export type AppPage = 'tasks' | 'quick-notes' | 'meetings' | 'tags' | 'assets' | 'archive' | 'trash'
+export type AppPage = 'tasks' | 'quick-notes' | 'meetings' | 'tags' | 'assets' | 'archive' | 'trash' | 'one-line'
 export function openAppPage(page: AppPage): Promise<void> {
   if (!captureNavigationContext()()) return Promise.resolve()
   const state = useStore.getState()
@@ -128,5 +128,7 @@ export function openAppPage(page: AppPage): Promise<void> {
     case 'assets': return state.openAssetsView()
     case 'archive': return state.openArchiveView()
     case 'trash': return state.openTrashView()
+    // Opens on today, ready to write. Does nothing while the journal is turned off.
+    case 'one-line': return state.openOneLineView()
   }
 }

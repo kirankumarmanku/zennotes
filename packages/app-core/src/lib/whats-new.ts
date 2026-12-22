@@ -15,9 +15,16 @@
 
 export type UsageCountEvent = 'install' | 'update'
 
+export interface WhatsNewHighlight {
+  title: string
+  body: string
+  /** A button under the text that tries the thing out on the spot. */
+  action?: 'minimal-interface'
+}
+
 export interface WhatsNewEntry {
   version: string
-  highlights: ReadonlyArray<{ title: string; body: string }>
+  highlights: readonly WhatsNewHighlight[]
 }
 
 /** What the window shows. */
@@ -39,6 +46,33 @@ export const CLOUD_ANNOUNCEMENT = {
 } as const
 
 export const WHATS_NEW: readonly WhatsNewEntry[] = [
+  {
+    version: '2.102.0',
+    highlights: [
+      {
+        title: 'A minimal interface',
+        body: 'Fewer bars and more room for your notes: one line for your tabs and tools, and everything else tucked away until you need it. It keeps your theme, and you can change it back here or in Settings → Appearance.',
+        action: 'minimal-interface'
+      }
+    ]
+  },
+  {
+    version: '2.101.0',
+    highlights: [
+      {
+        title: 'One line a day',
+        body: 'Write one sentence about today, and read back through the years later. Turn it on in Settings → One line a day, then press Space j or click New line on Home. Your lines are plain Markdown in your vault, one note per year.'
+      },
+      {
+        title: 'Settings are easier to find',
+        body: 'Vim has its own page, Search moved to Vault, and One line a day, Quick Notes, Atlas and Workflows sit together under Features.'
+      },
+      {
+        title: 'Checklists keep the cursor in its column',
+        body: 'Moving up and down a checklist no longer slides the cursor sideways when it sits inside a checkbox. On Linux, the AppImage starts on systems that only have FUSE 3.'
+      }
+    ]
+  },
   {
     version: '2.100.0',
     highlights: [

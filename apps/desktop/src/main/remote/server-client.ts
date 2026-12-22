@@ -3,6 +3,7 @@ import type {
   DeletedAsset,
   DirectoryBrowseResult,
   FolderEntry,
+  FolderMoveStep,
   ImportedAsset,
   NoteComment,
   NoteCommentInput,
@@ -67,6 +68,7 @@ import type {
 } from '@zennotes/bridge-contract/workflows'
 import { prepareWorkflowRun } from '@shared/workflows/prepare-run'
 import { REMOTE_CHANGE_POLL_MS, stalePathMessage } from '@shared/remote-workspace-messages'
+import { sayOneLine } from '@shared/one-line'
 import { noteChangedOnServerMessage } from '@shared/remote-conditional-write'
 
 export class RemoteConnectionError extends Error {}
@@ -112,7 +114,7 @@ export class RemoteServerClient {
   async setVaultSettings(next: VaultSettings): Promise<VaultSettings> {
     return this.jsonRequest<VaultSettings>('/api/vault/settings', {
       method: 'POST',
-      body: next
+      body: sayOneLine(next)
     })
   }
 
@@ -391,6 +393,17 @@ export class RemoteServerClient {
       method: 'POST',
       body: { folder, oldSubpath, newSubpath }
     }).then((resp) => resp.subpath)
+  }
+
+  async moveFolder(
+    folder: NoteFolder,
+    subpath: string,
+    target: NoteFolder
+  ): Promise<FolderMoveStep[]> {
+    return this.jsonRequest<{ steps: FolderMoveStep[] }>('/api/folders/move', {
+      method: 'POST',
+      body: { folder, subpath, targetFolder: target }
+    }).then((resp) => resp.steps)
   }
 
   async deleteFolder(folder: NoteFolder, subpath: string): Promise<void> {

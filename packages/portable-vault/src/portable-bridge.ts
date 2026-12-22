@@ -192,6 +192,8 @@ const PORTABLE_CAPABILITIES: ZenCapabilities = {
   // it, so say so rather than lean on app-core reading an absent flag as
   // yes. A self-hosted vault answers with its server's own flag instead.
   supportsTemplateFolder: true,
+  supportsOneLineFolder: true,
+  supportsFolderMove: true,
   // TextMate grammar import is a desktop feature for now: grammars are
   // per-app (not per-vault), so nothing desyncs by gating this off. The
   // Settings section hides itself behind this flag.
@@ -1017,6 +1019,7 @@ const portableBridge: ZenBridge = {
   createFolder: (folder, subpath) => activeVault().createFolder(folder, subpath),
   renameFolder: (folder, oldSubpath, newSubpath) =>
     activeVault().renameFolder(folder, oldSubpath, newSubpath),
+  moveFolder: (folder, subpath, target) => activeVault().moveFolder(folder, subpath, target),
   deleteFolder: (folder, subpath) => activeVault().deleteFolder(folder, subpath),
   duplicateFolder: (folder, subpath) => activeVault().duplicateFolder(folder, subpath),
   revealFolder: async () => {},

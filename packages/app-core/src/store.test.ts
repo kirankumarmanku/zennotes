@@ -1800,6 +1800,56 @@ describe('database deletion', () => {
   })
 })
 
+describe('opening a database with no data.csv (#1187)', () => {
+  const toastTexts = async (): Promise<string[][]> => {
+    const { useToastStore } = await import('./lib/toast')
+    return useToastStore.getState().toasts.map((toast) => [toast.type, toast.message])
+  }
+
+  it('says which file is missing instead of doing nothing', async () => {
+    const csvPath = 'inbox/Ghost.base/data.csv'
+    installZen({ openDatabase: vi.fn().mockResolvedValue(null) })
+    const { useStore } = await loadStore()
+    const paneId = useStore.getState().activePaneId
+
+    await useStore.getState().openDatabase(csvPath)
+
+    expect(await toastTexts()).toEqual([
+      ['error', '“Ghost” can’t be opened because Ghost.base has no data.csv.']
+    ])
+    expect(findLeaf(useStore.getState().paneLayout, paneId)?.tabs ?? []).not.toContain(databaseTabPath(csvPath))
+  })
+
+  it('names the file itself for a loose .csv', async () => {
+    installZen({ openDatabase: vi.fn().mockResolvedValue(null) })
+    const { useStore } = await loadStore()
+
+    await useStore.getState().openDatabase('quick/Books.csv')
+
+    expect(await toastTexts()).toEqual([
+      ['error', '“Books.csv” can’t be opened because the file is missing.']
+    ])
+  })
+
+  it('stays quiet when a restored tab finds its database gone', async () => {
+    installZen({ openDatabase: vi.fn().mockResolvedValue(null) })
+    const { useStore } = await loadStore()
+
+    await useStore.getState().loadDatabase('inbox/Ghost.base/data.csv')
+
+    expect(await toastTexts()).toEqual([])
+  })
+
+  it('reports a failed load once, in its own words', async () => {
+    installZen({ openDatabase: vi.fn().mockRejectedValue(new Error('Disk unreadable')) })
+    const { useStore } = await loadStore()
+
+    await useStore.getState().openDatabase('inbox/Ghost.base/data.csv')
+
+    expect(await toastTexts()).toEqual([['error', 'Disk unreadable']])
+  })
+})
+
 describe('viewPrefsFromVault (#292 — per-vault view overlay)', () => {
   type ViewArg = Parameters<Awaited<ReturnType<typeof loadStore>>['viewPrefsFromVault']>[0]
 
@@ -2023,6 +2073,34 @@ describe('window title bar preference (#754)', () => {
     onConfigChange?.({ showWindowTitleBar: 'false' })
     expect(useStore.getState().showWindowTitleBar).toBe(true)
   })
+})
+
+describe('interface style and theme family across a restart', () => {
+  it('defaults to the full layout, keeps minimal, and refuses anything else', async () => {
+    installZen()
+    const { useStore } = await loadStore()
+    expect(useStore.getState().interfaceStyle).toBe('default')
+    useStore.getState().setInterfaceStyle('minimal')
+    vi.resetModules()
+    expect((await import('./store')).useStore.getState().interfaceStyle).toBe('minimal')
+
+    localStorage.setItem('zen:prefs:v2', JSON.stringify({ interfaceStyle: 'tiny' }))
+    vi.resetModules()
+    expect((await import('./store')).useStore.getState().interfaceStyle).toBe('default')
+  })
+
+  // The store keeps its own list of families: Sage was in the registry and in
+  // Settings but not there, so picking it lasted until the next launch.
+  it('keeps every built-in theme family', async () => {
+    installZen()
+    await loadStore()
+    const { THEMES } = await import('./lib/themes')
+    for (const family of new Set(THEMES.map((theme) => theme.family))) {
+      localStorage.setItem('zen:prefs:v2', JSON.stringify({ themeFamily: family }))
+      vi.resetModules()
+      expect((await import('./store')).useStore.getState().themeFamily).toBe(family)
+    }
+  }, 30_000)
 })
 
 describe('pdfExportUseTheme — theme in PDF export', () => {

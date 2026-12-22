@@ -7,6 +7,7 @@ import { isTasksTabPath } from '@shared/tasks'
 import { isTrashTabPath } from '@shared/trash'
 import { isWorkflowsTabPath } from '@shared/workflows-view'
 import { isAtlasTabPath } from '@shared/atlas-view'
+import { isOneLineTabPath } from '@shared/one-line'
 import { isDatabaseTabPath } from '@shared/databases'
 import { isAssetsViewTabPath } from '@shared/assets-view'
 import { isUnresolvedLinksTabPath } from '@shared/unresolved-links'
@@ -22,6 +23,7 @@ export function isWorkspaceVirtualTabPath(path: string): boolean {
     isTasksTabPath(path) ||
     isWorkflowsTabPath(path) ||
     isAtlasTabPath(path) ||
+    isOneLineTabPath(path) ||
     isTagsTabPath(path) ||
     isHelpTabPath(path) ||
     isArchiveTabPath(path) ||

@@ -15,6 +15,7 @@ import type {
   DeletedAsset,
   DirectoryBrowseResult,
   FolderEntry,
+  FolderMoveStep,
   NoteComment,
   NoteCommentInput,
   NoteContent,
@@ -27,6 +28,7 @@ import type {
   VaultTextSearchMatch
 } from '@zennotes/shared-domain/ipc'
 import type { VaultTask } from '@zennotes/shared-domain/tasks'
+import { sayOneLine } from '@zennotes/shared-domain/one-line'
 import { importedAssetFilename } from './imported-assets'
 
 export interface RemoteClientOptions {
@@ -175,7 +177,7 @@ export class RemoteClient {
   }
 
   async setVaultSettings(next: VaultSettings): Promise<VaultSettings> {
-    return this.jsonRequest<VaultSettings>('POST', '/api/vault/settings', next)
+    return this.jsonRequest<VaultSettings>('POST', '/api/vault/settings', sayOneLine(next))
   }
 
   async selectVaultPath(path: string): Promise<VaultInfo> {
@@ -319,6 +321,19 @@ export class RemoteClient {
       newSubpath
     })
     return resp.subpath
+  }
+
+  async moveFolder(
+    folder: NoteFolder,
+    subpath: string,
+    target: NoteFolder
+  ): Promise<FolderMoveStep[]> {
+    const resp = await this.jsonRequest<{ steps: FolderMoveStep[] }>('POST', '/api/folders/move', {
+      folder,
+      subpath,
+      targetFolder: target
+    })
+    return resp.steps
   }
 
   async deleteFolder(folder: NoteFolder, subpath: string): Promise<void> {

@@ -1,8 +1,10 @@
+import { oneLineName } from '@shared/one-line'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { copyPdfLocationLink, pdfFrameForCommand } from '../lib/pdf-location-link'
 import { completionStatus } from '@codemirror/autocomplete'
 import {
   isAtlasViewActive,
+  isOneLineViewActive,
   isGalleryViewActive,
   isTagsViewActive,
   isTasksViewActive,
@@ -93,6 +95,14 @@ import {
 import { syncRemoteMirrorNow } from '../lib/remote-mirror-sync'
 import { requestSettingsTarget } from '../lib/settings-navigation'
 import { hideWindowToTray, useTrayStore } from '../lib/tray-runtime'
+import {
+  enterSidePanelHead,
+  handleSidePanelKey,
+  moveBetweenSidePanelAndHead,
+  sideHeadPanel,
+  toggleSidePanelFromKeyboard
+} from '../lib/side-panel-keys'
+import { enterNoteTools, handleNoteToolsKey } from '../lib/note-tools-keys'
 import { EXCALIDRAW_SURFACE, SELF_KEYED_SURFACES } from '../lib/self-keyed-surfaces'
 import { openCoverPicker, openUnsplashCoverPicker } from '../lib/note-cover-actions'
 import { unsplashSearchAvailable } from '../lib/unsplash-search'
@@ -378,6 +388,34 @@ export function VimNav(): JSX.Element | null {
               keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderAtlas'),
               label: 'Open atlas',
               detail: 'See the vault as a map of notes and links.'
+            }
+          ]
+        : []),
+      {
+        keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderTagsPanel'),
+        label: 'Find a tag',
+        detail: 'Pick tags from the whole list.'
+      },
+      ...(useStore.getState().interfaceStyle === 'minimal'
+        ? [
+            {
+              keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderSidePanel'),
+              label: 'Side panel',
+              detail: 'Show or hide the panel beside the note.'
+            },
+            {
+              keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderNoteTools'),
+              label: 'Note tools',
+              detail: 'Go to the tools at the top right.'
+            }
+          ]
+        : []),
+      ...(useStore.getState().oneLineEnabled
+        ? [
+            {
+              keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderOneLine'),
+              label: oneLineName(useStore.getState().vaultSettings),
+              detail: "Write today's line."
             }
           ]
         : []),
@@ -685,6 +723,8 @@ export function VimNav(): JSX.Element | null {
         !ctrlWPending.current &&
         sequenceTokenFromEvent(e) !== panePrefixToken
       ) {
+        // The side panel's own keys (its tabs, pin and close) come first.
+        handleSidePanelKey(e)
         return
       }
       // #1007: the Timeline panel owns its keys the same way, through its own
@@ -700,6 +740,7 @@ export function VimNav(): JSX.Element | null {
         sequenceTokenFromEvent(e) !== leaderToken &&
         !leaderPending.current
       ) {
+        handleSidePanelKey(e)
         return
       }
       // #309: In an Excalidraw canvas, hold-Space pans (the Hand tool). Don't
@@ -978,12 +1019,13 @@ export function VimNav(): JSX.Element | null {
           (editorHasFocus ||
             state.focusedPanel === 'editor' ||
             state.focusedPanel === null) &&
-          focusTabs()
+          (focusTabs() || enterNoteTools('start'))
         ) {
           return
         }
 
-        if (paneDir === 'j' && state.focusedPanel === 'tabs') {
+        const onTabLine = state.focusedPanel === 'tabs' || state.focusedPanel === 'notetools'
+        if (paneDir === 'j' && onTabLine) {
           focusEditor()
           return
         }
@@ -992,7 +1034,7 @@ export function VimNav(): JSX.Element | null {
           paneDir &&
           (editorHasFocus ||
             state.focusedPanel === 'editor' ||
-            state.focusedPanel === 'tabs' ||
+            onTabLine ||
             state.focusedPanel === null) &&
           focusPaneInDirection(paneDir)
         ) {
@@ -1021,11 +1063,17 @@ export function VimNav(): JSX.Element | null {
               : null
         const currentPanel = editorHasFocus
           ? 'editor'
-          : state.focusedPanel === 'tabs'
+          : onTabLine
             ? 'editor'
           : state.focusedPanel === 'hoverpreview'
             ? 'connections'
-            : state.focusedPanel
+            : state.focusedPanel === 'sidehead'
+              ? sideHeadPanel()
+              : state.focusedPanel
+        // In the minimal interface's side panel, up is its header.
+        const up = matchesSequenceToken(e, overrides, 'vim.paneFocusUp') || e.key === 'ArrowUp'
+        const down = matchesSequenceToken(e, overrides, 'vim.paneFocusDown') || e.key === 'ArrowDown'
+        if ((up || down) && !editorHasFocus && moveBetweenSidePanelAndHead(up ? 'up' : 'down')) return
         const next = direction ? resolveNextPanel(currentPanel, direction, panels) : null
         if (!next) return
 
@@ -1104,12 +1152,14 @@ export function VimNav(): JSX.Element | null {
       ) {
         return
       }
-      // The Unresolved Links view and a folder's Gallery stand where the
+      // The Unresolved Links view, One line a day and a folder's Gallery stand where the
       // editor would, so they hold the keyboard whenever the editor panel
       // does, through their own capture handlers. The leader still reaches
       // the logic below.
       if (
-        (isUnresolvedLinksViewActive(state) || isGalleryViewActive(state)) &&
+        (isUnresolvedLinksViewActive(state) ||
+          isGalleryViewActive(state) ||
+          isOneLineViewActive(state)) &&
         (state.focusedPanel == null || state.focusedPanel === 'editor') &&
         !leaderPending.current &&
         sequenceTokenFromEvent(e) !== leaderToken
@@ -1157,6 +1207,34 @@ export function VimNav(): JSX.Element | null {
           e.stopImmediatePropagation()
           resetLeader()
           void state.openAtlasView()
+          return
+        }
+        if (matchesSequenceToken(e, overrides, 'vim.leaderTagsPanel')) {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          resetLeader()
+          state.openTagsPanel()
+          return
+        }
+        if (matchesSequenceToken(e, overrides, 'vim.leaderNoteTools')) {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          resetLeader()
+          enterNoteTools('tools')
+          return
+        }
+        if (matchesSequenceToken(e, overrides, 'vim.leaderSidePanel')) {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          resetLeader()
+          toggleSidePanelFromKeyboard()
+          return
+        }
+        if (state.oneLineEnabled && matchesSequenceToken(e, overrides, 'vim.leaderOneLine')) {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          resetLeader()
+          void state.openOneLineView()
           return
         }
         if (
@@ -1636,6 +1714,8 @@ export function VimNav(): JSX.Element | null {
         return
       }
 
+      if (handleSidePanelKey(e)) return
+
       if (state.focusedPanel === 'connections') {
         handleConnectionsKey(e, state)
         return
@@ -1653,6 +1733,11 @@ export function VimNav(): JSX.Element | null {
 
       if (state.focusedPanel === 'tabs') {
         handleTabsKey(e, state)
+        return
+      }
+
+      if (state.focusedPanel === 'notetools') {
+        handleNoteToolsKey(e, focusTabs)
         return
       }
 
@@ -1793,7 +1878,9 @@ export function VimNav(): JSX.Element | null {
               ? handleOutlineKey
               : state.focusedPanel === 'comments'
                 ? handleCommentsKey
-                : null
+                : state.focusedPanel === 'sidehead'
+                  ? handleSidePanelKey
+                  : null
       if (!handlePanelKey) return
       // A chord is the app's (the trash chord has a listener of its own).
       if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return
@@ -1819,9 +1906,10 @@ export function VimNav(): JSX.Element | null {
           target.tagName === 'TEXTAREA' ||
           target.isContentEditable ||
           target.closest(SELF_KEYED_SURFACES) ||
-          target.closest(
+          // A header button inside one of these panels is the header's.
+          (state.focusedPanel !== 'sidehead' && target.closest(
             `${EXCALIDRAW_SURFACE}, [data-calendar-panel], [data-timeline-panel], [data-selection-toolbar]`
-          ))
+          )))
       ) {
         return
       }
@@ -2149,7 +2237,7 @@ export function VimNav(): JSX.Element | null {
       if (key === 'Escape' || bound('nav.back') || key === 'ArrowLeft') {
         state.setConnectionPreview(null)
         focusEditor()
-      }
+      } else if (bound('nav.moveUp') || key === 'ArrowUp') enterSidePanelHead('connections')
       return
     }
 
@@ -2175,6 +2263,7 @@ export function VimNav(): JSX.Element | null {
     }
     if (bound('nav.moveUp') || key === 'ArrowUp') {
       state.setConnectionPreview(null)
+      if (currentPos <= 0 && enterSidePanelHead('connections')) return
       scrollToIndexedElement(
         items[Math.max(currentPos - 1, 0)],
         'connectionsIdx',
@@ -2251,6 +2340,7 @@ export function VimNav(): JSX.Element | null {
       (vimMode && sequenceTokenFromEvent(e) === getSequenceTokens(overrides, 'nav.jumpTop')[0]) ||
       bound('nav.openSideItem') ||
       bound('nav.back') ||
+      bound('nav.filter') ||
       key === 'Enter' ||
       key === 'Escape' ||
       key === 'ArrowDown' ||
@@ -2262,10 +2352,14 @@ export function VimNav(): JSX.Element | null {
     e.preventDefault()
     e.stopImmediatePropagation()
 
+    if (bound('nav.filter')) {
+      document.querySelector<HTMLElement>('[data-outline-filter]')?.focus()
+      return
+    }
     if (items.length === 0) {
       if (key === 'Escape' || bound('nav.back') || key === 'ArrowLeft') {
         focusEditor()
-      }
+      } else if (bound('nav.moveUp') || key === 'ArrowUp') enterSidePanelHead('outline')
       return
     }
 
@@ -2284,6 +2378,7 @@ export function VimNav(): JSX.Element | null {
       return
     }
     if (bound('nav.moveUp') || key === 'ArrowUp') {
+      if (currentPos <= 0 && enterSidePanelHead('outline')) return
       scrollToIndexedElement(items[Math.max(currentPos - 1, 0)], 'outlineIdx', state.setOutlineCursorIndex)
       return
     }
@@ -2383,7 +2478,10 @@ export function VimNav(): JSX.Element | null {
       return
     }
 
-    if (count === 0) return
+    if (count === 0) {
+      if (bound('nav.moveUp') || key === 'ArrowUp') enterSidePanelHead('comments')
+      return
+    }
 
     if (pageMove) {
       const next =
@@ -2400,6 +2498,7 @@ export function VimNav(): JSX.Element | null {
       return
     }
     if (bound('nav.moveUp') || key === 'ArrowUp') {
+      if (currentPos <= 0 && enterSidePanelHead('comments')) return
       scrollToCommentElement(items[Math.max(currentPos - 1, 0)], state)
       return
     }
@@ -2472,12 +2571,17 @@ export function VimNav(): JSX.Element | null {
       key === 'ArrowLeft' ||
       key === 'ArrowRight' ||
       key === 'ArrowDown' ||
+      key === '$' ||
       wantsContextMenu
     if (!wantsHandledKey) return
 
     e.preventDefault()
     e.stopImmediatePropagation()
 
+    if (key === '$') {
+      enterNoteTools('end')
+      return
+    }
     const currentIdx = Math.max(0, leaf.tabs.indexOf(leaf.activeTab))
     const scrollActiveTab = (): void => {
       requestAnimationFrame(() => {
@@ -2495,6 +2599,11 @@ export function VimNav(): JSX.Element | null {
       return
     }
     if (key === 'l' || key === 'ArrowRight') {
+      // Past the last tab the line goes on. A held key stops at the last tab.
+      if (currentIdx === leaf.tabs.length - 1) {
+        if (!e.repeat) enterNoteTools('start')
+        return
+      }
       const next = leaf.tabs[Math.min(leaf.tabs.length - 1, currentIdx + 1)]
       if (next) {
         void state.focusTabInPane(leaf.id, next)
@@ -2904,6 +3013,8 @@ export function VimNav(): JSX.Element | null {
       void state.openTrashView()
     } else if (itemType === 'assets') {
       void state.openAssetsView()
+    } else if (itemType === 'tags') {
+      state.openTagsPanel()
     }
   }
 

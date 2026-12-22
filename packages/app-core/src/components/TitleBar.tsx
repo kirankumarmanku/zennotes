@@ -2,6 +2,7 @@ import { useStore } from '../store'
 import { isTasksTabPath } from '@shared/tasks'
 import { isWorkflowsTabPath } from '@shared/workflows-view'
 import { isAtlasTabPath } from '@shared/atlas-view'
+import { isOneLineTabPath, oneLineName } from '@shared/one-line'
 import { isTagsTabPath } from '@shared/tags'
 import { isAssetsViewTabPath } from '@shared/assets-view'
 import { isHelpTabPath } from '@shared/help'
@@ -10,6 +11,7 @@ import { isTrashTabPath } from '@shared/trash'
 import { isQuickNotesTabPath } from '@shared/quick-notes'
 import { isMeetingsTabPath } from '@shared/meetings-view'
 import { resolveSystemFolderLabels } from '../lib/system-folder-labels'
+import { useMinimalInterface } from '../lib/use-interface-style'
 
 export function TitleBar({ standalone = false }: { standalone?: boolean }): JSX.Element | null {
   const showWindowTitleBar = useStore((s) => s.showWindowTitleBar)
@@ -18,8 +20,15 @@ export function TitleBar({ standalone = false }: { standalone?: boolean }): JSX.
   const selectedPath = useStore((s) => s.selectedPath)
   const systemFolderLabels = useStore((s) => s.systemFolderLabels)
   const workspaceMode = useStore((s) => s.workspaceMode)
+  const oneLineTitle = useStore((s) => oneLineName(s.vaultSettings))
+  const minimal = useMinimalInterface()
   const isMac = window.zen.platformSync() === 'darwin'
   const labels = resolveSystemFolderLabels(systemFolderLabels)
+
+  // The minimal interface has no bar here: the row under it holds the window
+  // buttons (App draws ours, macOS its own). With no workspace yet, onboarding
+  // and the no-vault screen keep the bar.
+  if (minimal && !standalone) return null
 
   if (showWindowTitleBar === false) {
     // Onboarding and the no-vault screen have no other chrome to move the
@@ -41,6 +50,8 @@ export function TitleBar({ standalone = false }: { standalone?: boolean }): JSX.
       ? 'Workflows'
     : isAtlasTabPath(selectedPath)
       ? 'Atlas'
+    : isOneLineTabPath(selectedPath)
+      ? oneLineTitle
       : isTagsTabPath(selectedPath)
         ? 'Tags'
         : isHelpTabPath(selectedPath)
@@ -69,16 +80,23 @@ export function TitleBar({ standalone = false }: { standalone?: boolean }): JSX.
         )}
       </div>
       {!isMac && window.zen.getAppInfo().runtime === 'desktop' && (
-        <div className="flex items-center gap-1">
-          <WinButton onClick={() => window.zen.windowMinimize()} label="–" />
-          <WinButton onClick={() => window.zen.windowToggleMaximize()} label="▢" />
-          <WinButton
-            onClick={() => window.zen.windowClose()}
-            label="✕"
-            className="hover:bg-red-500/90 hover:text-white"
-          />
-        </div>
+        <WindowControls />
       )}
+    </div>
+  )
+}
+
+/** Minimize, maximize and close, for the platforms whose window has no frame. */
+export function WindowControls({ className }: { className?: string }): JSX.Element {
+  return (
+    <div className={['flex items-center gap-1', className].filter(Boolean).join(' ')}>
+      <WinButton onClick={() => window.zen.windowMinimize()} label="–" />
+      <WinButton onClick={() => window.zen.windowToggleMaximize()} label="▢" />
+      <WinButton
+        onClick={() => window.zen.windowClose()}
+        label="✕"
+        className="hover:bg-red-500/90 hover:text-white"
+      />
     </div>
   )
 }

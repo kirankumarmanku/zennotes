@@ -108,6 +108,7 @@ import type {
   ExternalFileContent,
   ExternalFileLink,
   FolderEntry,
+  FolderMoveStep,
   ImportedAsset,
   LinkMetadata,
   LocalVaultEntry,
@@ -182,6 +183,8 @@ const DESKTOP_CAPABILITIES: ZenCapabilities = {
     process.platform === 'darwin' || process.platform === 'linux' || process.platform === 'win32',
   supportsCustomTemplates: true,
   supportsTemplateFolder: true,
+  supportsOneLineFolder: true,
+  supportsFolderMove: true,
   supportsCustomCodeLanguages: true,
   supportsWorkflows: true,
   supportsUndoFile: true,
@@ -810,6 +813,8 @@ const api: ZenBridge = {
     ipcRenderer.invoke(IPC.VAULT_CREATE_FOLDER, folder, subpath),
   renameFolder: (folder: NoteFolder, oldSubpath: string, newSubpath: string): Promise<string> =>
     ipcRenderer.invoke(IPC.VAULT_RENAME_FOLDER, folder, oldSubpath, newSubpath),
+  moveFolder: (folder: NoteFolder, subpath: string, target: NoteFolder): Promise<FolderMoveStep[]> =>
+    ipcRenderer.invoke(IPC.VAULT_MOVE_FOLDER, folder, subpath, target),
   deleteFolder: (folder: NoteFolder, subpath: string): Promise<void> =>
     ipcRenderer.invoke(IPC.VAULT_DELETE_FOLDER, folder, subpath),
   duplicateFolder: (folder: NoteFolder, subpath: string): Promise<string> =>
