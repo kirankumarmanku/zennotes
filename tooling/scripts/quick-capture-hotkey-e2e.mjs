@@ -221,9 +221,14 @@ async function openQuickCaptureSettings(cdp) {
       )
       step('Settings dialog showing', await waitFor(cdp, `!!${DIALOG}`))
     }
-    // Settings > Editor > Quick capture.
     const button = (label) =>
       `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === '${label}')`
+    // Settings > Quick Notes (ZenNotes 2.101 and later).
+    if ((await cdp.evaluate(`!!(${button('Quick Notes')})`)) === true) {
+      await cdp.evaluate(`(${button('Quick Notes')}).click()`)
+      if (await waitFor(cdp, `!!${ROW}`, 5000)) return true
+    }
+    // Settings > Editor > Quick capture (before 2.101).
     const findCategory = button('Quick capture')
     if (await waitFor(cdp, `!!(${button('Editor')})`)) await cdp.evaluate(`(${button('Editor')}).click()`)
     if (await waitFor(cdp, `!!(${findCategory})`)) {
