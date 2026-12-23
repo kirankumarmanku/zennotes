@@ -170,7 +170,10 @@ describe('homeDatedTasks: the day each task counts on (Kiran, 2026-12-19)', () =
     meta('inbox/Daily Notes/2026-12-19.md', 'inbox'),
     meta('quick/Buy milk.md', 'quick', made),
     meta('quick/Quick capture 2026-12-01 0930.md', 'quick', made),
-    meta('inbox/Projects.md', 'inbox')
+    meta('inbox/Projects.md', 'inbox'),
+    meta('inbox/Meetings/2026-12-17 1500 Design review.md', 'inbox', made),
+    meta('inbox/Meetings/Retro notes.md', 'inbox', made),
+    meta('inbox/Other/2026-12-02 0900 Not a meeting.md', 'inbox', made)
   ]
 
   it('keeps a due date of its own, dates daily-note and Quick Note tasks, and drops the rest', () => {
@@ -205,5 +208,62 @@ describe('homeDatedTasks: the day each task counts on (Kiran, 2026-12-19)', () =
     expect(quickNoteDay({ title: 'Quick capture 2026-12-01 0930', createdAt: made })).toBe('2026-12-01')
     expect(quickNoteDay({ title: 'Buy milk', createdAt: made })).toBe('2026-12-18')
     expect(quickNoteDay({ title: 'Buy milk', createdAt: 0 })).toBeUndefined()
+  })
+})
+
+describe('homeDatedTasks: meeting notes (Kiran, 2026-12-23)', () => {
+  it("dates a meeting note's undated tasks by the meeting's day, else the note's creation day", () => {
+    const made = new Date(2026, 11, 18, 21, 30).getTime()
+    const meta = (path: string): NoteMeta => ({
+      path,
+      title: path.replace(/^.*\//, '').replace(/\.md$/, ''),
+      folder: 'inbox',
+      siblingOrder: 0,
+      createdAt: made,
+      updatedAt: made,
+      size: 0,
+      tags: [],
+      wikilinks: [],
+      hasAttachments: false,
+      assetEmbeds: [],
+      excerpt: ''
+    })
+    const t = (id: string, sourcePath: string, due?: string): VaultTask => ({
+      id,
+      sourcePath,
+      noteTitle: id,
+      noteFolder: 'inbox',
+      lineNumber: 0,
+      taskIndex: 0,
+      rawText: `- [ ] ${id}`,
+      content: id,
+      checked: false,
+      forwarded: false,
+      cancelled: false,
+      inProgress: false,
+      waiting: false,
+      tags: [],
+      ...(due ? { due } : {})
+    })
+    const notes = [
+      meta('inbox/Meetings/2026-12-17 1500 Design review.md'),
+      meta('inbox/Meetings/Q1/Retro notes.md'),
+      meta('inbox/Other/2026-12-02 0900 Not a meeting.md')
+    ]
+    const out = homeDatedTasks(
+      [
+        t('meeting', 'inbox/Meetings/2026-12-17 1500 Design review.md'),
+        t('meeting-due', 'inbox/Meetings/2026-12-17 1500 Design review.md', '2026-12-31'),
+        t('retro', 'inbox/Meetings/Q1/Retro notes.md'),
+        t('other', 'inbox/Other/2026-12-02 0900 Not a meeting.md')
+      ],
+      notes,
+      DEFAULT_VAULT_SETTINGS
+    )
+    expect(out.map((x) => [x.id, x.due, x.dueInferred ?? false])).toEqual([
+      ['meeting', '2026-12-17', true],
+      ['meeting-due', '2026-12-31', false],
+      ['retro', '2026-12-18', true]
+    ])
   })
 })

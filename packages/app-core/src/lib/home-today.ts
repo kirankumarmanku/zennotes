@@ -2,7 +2,8 @@ import type { CalendarMeeting } from '@zennotes/bridge-contract/calendar'
 import { meetingDay } from '@shared/meeting-notes'
 import type { NoteMeta, VaultSettings } from '@shared/ipc'
 import { inferDailyTaskDueDates, type VaultTask } from '@shared/tasks'
-import { buildDailyNoteDateByPath, noteTitleForDate } from './vault-layout'
+import { DEFAULT_MEETING_NOTES_FOLDER } from '@shared/meeting-notes'
+import { buildDailyNoteDateByPath, noteFolderSubpath, noteTitleForDate } from './vault-layout'
 
 /**
  * What Home shows about the day: the meetings on it, in the order they
@@ -39,8 +40,9 @@ export function hasDueDate(task: { due?: string; dueInferred?: boolean }): boole
   return Boolean(task.due) && !task.dueInferred
 }
 
-/** The day a Quick Note was made: a date in its title ("Quick capture
- *  2026-12-19 0930", or a date-titled Quick Note), else the file's own
+/** The day a Quick Note was made, or a meeting note's meeting is on: a date
+ *  in its title ("Quick capture 2026-12-19 0930", "2026-11-25 1500 Design
+ *  review", whose date is the meeting's own local day), else the file's own
  *  creation time. The title comes first because a note synced in from
  *  another device can carry the time it landed here. */
 export function quickNoteDay(note: Pick<NoteMeta, 'title' | 'createdAt'>): string | undefined {
@@ -53,6 +55,14 @@ export function quickNoteDay(note: Pick<NoteMeta, 'title' | 'createdAt'>): strin
   return Number.isFinite(note.createdAt) && note.createdAt > 0 ? noteTitleForDate(new Date(note.createdAt)) : undefined
 }
 
+/** A meeting note: Inbox/Meetings or a folder inside it, where Create note
+ *  on a calendar meeting puts it (meetings-list.ts `isMeetingNote`). */
+function inMeetingsFolder(note: NoteMeta, settings: VaultSettings | null | undefined): boolean {
+  if (note.folder !== 'inbox') return false
+  const subpath = noteFolderSubpath(note, settings)
+  return subpath === DEFAULT_MEETING_NOTES_FOLDER || subpath.startsWith(`${DEFAULT_MEETING_NOTES_FOLDER}/`)
+}
+
 /**
  * The tasks Home, the Quick Note side view and the iPhone widget list, each
  * with the day it counts on (Kiran, 2026-12-19, an "effective date"):
@@ -61,9 +71,12 @@ export function quickNoteDay(note: Pick<NoteMeta, 'title' | 'createdAt'>): strin
  *  2. an undated task in a daily note takes that note's date;
  *  3. an undated task in a Quick Note (the `quick` folder) takes the day the
  *     note was made (`quickNoteDay`);
- *  4. every other undated task stays off.
+ *  4. an undated task in a meeting note (Inbox/Meetings) takes the meeting's
+ *     day, from the note's name, else the note's creation day (Kiran,
+ *     2026-12-23);
+ *  5. every other undated task stays off.
  *
- * Rules 2 and 3 mark the date `dueInferred`, as core's daily-note inference
+ * Rules 2 to 4 mark the date `dueInferred`, as core's daily-note inference
  * does, so nothing writes it to the file. Rule 2 holds whether or not the
  * vault's "Tasks are due on the note's date" setting is on: Kiran asked for
  * it on Home and the widget. Old daily notes' open tasks count as overdue;
@@ -79,11 +92,11 @@ export function homeDatedTasks<T extends VaultTask>(
     ? { ...settings, dailyNotes: { ...settings.dailyNotes, tasksDueOnNoteDate: true } }
     : settings
   const dueByPath = buildDailyNoteDateByPath(notes, dailyOn as VaultSettings | null | undefined)
-  const quick = new Map<string, string>()
+  const madeOn = new Map<string, string>()
   for (const note of notes) {
-    if (note.folder !== 'quick') continue
+    if (note.folder !== 'quick' && !inMeetingsFolder(note, settings)) continue
     const day = quickNoteDay(note)
-    if (day) quick.set(note.path, day)
+    if (day) madeOn.set(note.path, day)
   }
   const out: T[] = []
   for (const task of inferDailyTaskDueDates([...tasks], dueByPath) as T[]) {
@@ -91,7 +104,7 @@ export function homeDatedTasks<T extends VaultTask>(
       out.push(task)
       continue
     }
-    const day = task.forwarded ? undefined : quick.get(task.sourcePath)
+    const day = task.forwarded ? undefined : madeOn.get(task.sourcePath)
     if (day) out.push({ ...task, due: day, dueInferred: true })
   }
   return out
