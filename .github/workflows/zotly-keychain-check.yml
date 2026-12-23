@@ -9,6 +9,11 @@ name: Zotly keychain prompt check
 
 on:
   workflow_dispatch:
+    inputs:
+      attempt:
+        description: Which try this is when GitHub had no free Mac (set by the verdict job)
+        required: false
+        default: "1"
   # Kiran (2026-12-17): builds and checks run only from main, or by hand
   # from the Actions tab.
   push:
@@ -18,12 +23,25 @@ on:
 permissions:
   contents: read
 
+# GitHub is short of Apple silicon Macs. When it can't hand this job a Mac it
+# ends the job unstarted, and the run used to fail and email Kiran with
+# nothing wrong in the code (Kiran 2026-12-23: "Cut the noise"). So the Mac
+# job may fail without failing the run, and the verdict job decides: a check
+# that ran and didn't pass fails the run; a check that never got a Mac is
+# queued again from main (up to 3 tries) and the run passes with a notice.
+
 jobs:
   check:
     name: Keychain prompt on macos-15
     runs-on: macos-15
     timeout-minutes: 60
+    continue-on-error: true
+    outputs:
+      started: ${{ steps.started.outputs.started }}
+      passed: ${{ steps.passed.outputs.passed }}
     steps:
+      - id: started
+        run: echo "started=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
@@ -64,3 +82,46 @@ jobs:
           released=$(ls -d "$RUNNER_TEMP"/rel/app/*.app 2>/dev/null | head -1 || true)
           tooling/scripts/zotly-keychain-check.sh \
             "$RUNNER_TEMP/apps/9001/ZenNotes.app" "$RUNNER_TEMP/apps/9002/ZenNotes.app" $released
+      - id: passed
+        run: echo "passed=true" >> "$GITHUB_OUTPUT"
+
+  verdict:
+    name: Keychain check verdict
+    needs: check
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          STARTED: ${{ needs.check.outputs.started }}
+          PASSED: ${{ needs.check.outputs.passed }}
+          RESULT: ${{ needs.check.result }}
+          SHA: ${{ github.sha }}
+          ATTEMPT: ${{ inputs.attempt || '1' }}
+        run: |
+          set -euo pipefail
+          if [ "${PASSED}" = "true" ]; then
+            echo "Keychain check passed."
+            exit 0
+          fi
+          if [ "${STARTED}" = "true" ]; then
+            echo "::error::The keychain check ran on a Mac and did not pass (${RESULT}). See the Keychain prompt on macos-15 job."
+            exit 1
+          fi
+          tip="$(gh api "repos/${REPO}/commits/main" --jq .sha)"
+          if [ "${tip}" != "${SHA}" ]; then
+            echo "::notice::GitHub had no free Mac for this check; main has moved on, so the newer push's check covers it."
+            exit 0
+          fi
+          if [ "${ATTEMPT}" -ge 3 ]; then
+            echo "::warning::GitHub had no free Mac for this check after ${ATTEMPT} tries; it runs again on the next push."
+            exit 0
+          fi
+          next=$((ATTEMPT + 1))
+          echo "::notice::GitHub had no free Mac for this check; queueing try ${next} on main."
+          gh api -X POST "repos/${REPO}/actions/workflows/zotly-keychain-check.yml/dispatches" \
+            -f ref=main -f "inputs[attempt]=${next}"

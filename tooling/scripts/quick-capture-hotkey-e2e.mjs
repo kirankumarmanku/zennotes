@@ -399,6 +399,14 @@ async function main() {
     results.secondBound === 'Alt+Space'
   const fires = results.firstFire?.pressedLogged || results.firstFire?.opened
   const fireUntested = !results.firstFire?.press?.sent
+  if (fireUntested) {
+    // Kiran's runner hasn't allowed the runner to control System Events
+    // (osascript error 1002), so the keypress part can't run. Skip it with a
+    // note rather than fail: the save, reopen and restart parts still count.
+    console.log(
+      '::notice::Skipped the Option+Space keypress: the runner needs Automation permission for System Events (System Settings > Privacy & Security > Automation).'
+    )
+  }
   console.log(JSON.stringify({ savedOk, fires, fireUntested, results }, null, 2))
   process.exit(savedOk && (fires || fireUntested) ? 0 : 1)
 }
