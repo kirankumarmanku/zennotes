@@ -199,7 +199,19 @@ jobs:
           GH_TOKEN: ${{ secrets.ZOTLY_RELEASE_TOKEN || github.token }}
           HAS_RELEASE_TOKEN: ${{ secrets.ZOTLY_RELEASE_TOKEN != '' }}
           REF_TAG: ${{ startsWith(github.ref, 'refs/tags/zotly-mac-v') && github.ref_name || '' }}
+          EVENT: ${{ github.event_name }}
         run: |
+          # A push build that main has already moved past is left unpublished:
+          # the newer push's build carries it, and publishing the older one
+          # after it would mark a stale release as latest (run 51324862012
+          # failed this way, Dec 23).
+          if [ "${EVENT}" = "push" ]; then
+            tip="$(GH_TOKEN="${{ github.token }}" gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha || true)"
+            if [ -n "${tip}" ] && [ "${tip}" != "${GITHUB_SHA}" ]; then
+              echo "::notice::main has moved on to ${tip}; its own build publishes the release, so this one is kept only as the zotly-mac artifact."
+              exit 0
+            fi
+          fi
           build="$(git rev-list --count HEAD)"
           # The version the build carries (tooling/scripts/zotly-mac-release.sh).
           version="$(node tooling/scripts/zotly-mac-version.mjs "$(node -p "require('./apps/desktop/package.json').version")" "${build}")"
