@@ -373,7 +373,17 @@ async function main() {
     step('problem now', await app.cdp.evaluate(`window.zen.getQuickCaptureHotkeyProblem?.() ?? 'n/a'`))
     step('Settings closed', await closeSettings(app.cdp))
     await openQuickCaptureSettings(app.cdp)
-    results.rowAfterReopen = await app.cdp.evaluate(readRow)
+    // The row can show "Disabled" for a moment while Settings reads the saved
+    // shortcut back (run 51329713521); give it up to 3 seconds to settle.
+    const firstReopen = await app.cdp.evaluate(readRow)
+    results.rowAfterReopen = firstReopen
+    for (let i = 0; i < 15 && !/⌥\s*Space|Alt\+Space/.test(results.rowAfterReopen?.chord ?? ''); i++) {
+      await sleep(200)
+      results.rowAfterReopen = await app.cdp.evaluate(readRow)
+    }
+    if (firstReopen?.chord !== results.rowAfterReopen?.chord) {
+      step('row right after reopening (before it settled)', firstReopen)
+    }
     step('row after closing and reopening Settings', results.rowAfterReopen)
     await closeSettings(app.cdp)
     results.firstFire = await fireAndCheck(app, 'first launch')
