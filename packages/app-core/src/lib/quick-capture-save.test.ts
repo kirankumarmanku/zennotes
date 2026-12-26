@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  minimalTextChange,
+  quickCaptureBodyAfterDiskChange,
   deriveTitleFromBody,
   planQuickCaptureSave,
   timestampTitle,
@@ -128,5 +130,31 @@ describe('planQuickCaptureSave', () => {
       op: 'write',
       path: 'quick/Foo.md'
     })
+  })
+})
+
+describe('quickCaptureBodyAfterDiskChange (Kiran, 2026-12-26)', () => {
+  const base = '- [ ] Call Sam\n- [ ] Send the deck\n'
+  const ticked = '- [x] Call Sam\n- [ ] Send the deck\n'
+  it('takes the disk when nothing was typed here', () => {
+    expect(quickCaptureBodyAfterDiskChange(base, base, ticked)).toBe(ticked)
+    expect(quickCaptureBodyAfterDiskChange(base, base.trimEnd(), ticked)).toBe(ticked)
+  })
+  it('keeps what was typed here when the disk is unchanged', () => {
+    expect(quickCaptureBodyAfterDiskChange(base, base + '- [ ] More\n', base)).toBe(base + '- [ ] More\n')
+  })
+  it('merges both, and the line typed here wins where both changed it', () => {
+    expect(quickCaptureBodyAfterDiskChange(base, base + '- [ ] More\n', ticked)).toBe(ticked + '- [ ] More\n')
+    expect(quickCaptureBodyAfterDiskChange(base, '- [ ] Call Sam back\n- [ ] Send the deck\n', ticked)).toBe(
+      '- [ ] Call Sam back\n- [ ] Send the deck\n'
+    )
+  })
+})
+
+describe('minimalTextChange', () => {
+  it('replaces only the span that differs', () => {
+    expect(minimalTextChange('- [ ] a\n- [ ] b', '- [x] a\n- [ ] b')).toEqual({ from: 3, to: 4, insert: 'x' })
+    expect(minimalTextChange('abc', 'abc')).toBeNull()
+    expect(minimalTextChange('aa', 'aaa')).toEqual({ from: 2, to: 2, insert: 'a' })
   })
 })

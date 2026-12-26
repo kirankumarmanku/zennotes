@@ -90,7 +90,12 @@ import {
   buildNoteSearchIndex,
   searchNoteIndex
 } from '../lib/note-search'
-import { deriveTitleFromBody, planQuickCaptureSave } from '../lib/quick-capture-save'
+import {
+  deriveTitleFromBody,
+  minimalTextChange,
+  planQuickCaptureSave,
+  quickCaptureBodyAfterDiskChange
+} from '../lib/quick-capture-save'
 import { applyVimInsertEscape } from '../lib/vim-insert-escape'
 import {
   noteAreaLabel,
@@ -371,6 +376,48 @@ export function QuickCaptureApp(): JSX.Element {
     return () => window.removeEventListener('focus', onFocus)
   }, [overlay])
 
+  // The open note's body as this window last read or wrote it. The note is
+  // this window's own copy: a change made to the file elsewhere (a task
+  // ticked on Home, the widget) is merged in when it lands and before each
+  // save, or the next save wrote the old text back (Kiran, 2026-12-26).
+  const diskBodyRef = useRef<string | null>(null)
+  const modeRef = useRef<EditingMode>(mode)
+  useEffect(() => {
+    modeRef.current = mode
+  }, [mode])
+
+  /** Replace the editor's text with `next`, changing only the span that
+   *  differs so the caret stays where it was in untouched text. */
+  const applyEditorText = useCallback((next: string) => {
+    const view = editorRef.current
+    if (!view) return
+    const change = minimalTextChange(view.state.doc.toString(), next)
+    if (change) view.dispatch({ changes: change })
+  }, [])
+
+  useEffect(() => {
+    const off = window.zen.onVaultChange((ev) => {
+      const current = modeRef.current
+      if (current.kind !== 'existing' || ev.path !== current.note.path) return
+      if (ev.kind !== 'change' && ev.kind !== 'add') return
+      const base = diskBodyRef.current
+      if (base === null) return
+      void window.zen
+        .readNote(ev.path)
+        .then((content) => {
+          const now = modeRef.current
+          if (now.kind !== 'existing' || now.note.path !== ev.path || diskBodyRef.current !== base) return
+          if (content.body === base) return
+          const view = editorRef.current
+          if (!view) return
+          applyEditorText(quickCaptureBodyAfterDiskChange(base, view.state.doc.toString(), content.body))
+          diskBodyRef.current = content.body
+        })
+        .catch(() => undefined)
+    })
+    return () => off()
+  }, [applyEditorText])
+
   // Programmatic replace; the editor's updateListener picks up the
   // resulting docChange and refreshes charCount + docTitle.
   const setEditorContent = useCallback((next: string) => {
@@ -382,6 +429,7 @@ export function QuickCaptureApp(): JSX.Element {
   }, [])
 
   const resetToNew = useCallback(() => {
+    diskBodyRef.current = null
     setMode(NEW_MODE)
     setDocTitle('')
     setCharCount(0)
@@ -394,6 +442,7 @@ export function QuickCaptureApp(): JSX.Element {
     async (note: NoteMeta) => {
       try {
         const content = await window.zen.readNote(note.path)
+        diskBodyRef.current = content.body
         setMode({ kind: 'existing', note })
         setEditorContent(content.body)
         setError(null)
@@ -419,9 +468,24 @@ export function QuickCaptureApp(): JSX.Element {
       setSubmitting(true)
       setError(null)
       try {
+        // A note changed on disk since this window read it (a tick on Home)
+        // is saved with that change merged in, not over it.
+        let body = plan.body
+        if (plan.op !== 'create' && diskBodyRef.current !== null) {
+          const base = diskBodyRef.current
+          const disk = await window.zen.readNote(plan.path).then(
+            (content) => content.body,
+            () => null
+          )
+          if (disk !== null && disk !== base) {
+            body = quickCaptureBodyAfterDiskChange(base, plan.body, disk)
+            if (body !== plan.body) applyEditorText(body)
+          }
+        }
         if (plan.op === 'create') {
           const meta = await window.zen.createNote('quick', plan.title)
           await window.zen.writeNote(meta.path, plan.body)
+          diskBodyRef.current = plan.body
           // Adopt the note we just created. Without this the window stays
           // in "new" mode and the next save creates ANOTHER file — the
           // duplicate-on-rename bug. Now further edits update in place.
@@ -438,9 +502,11 @@ export function QuickCaptureApp(): JSX.Element {
           } catch (err) {
             if (!opts.silent) setError(err instanceof Error ? err.message : String(err))
           }
-          await window.zen.writeNote(target, plan.body)
+          await window.zen.writeNote(target, body)
+          diskBodyRef.current = body
         } else {
-          await window.zen.writeNote(plan.path, plan.body)
+          await window.zen.writeNote(plan.path, body)
+          diskBodyRef.current = body
         }
         return true
       } catch (err) {
@@ -450,7 +516,7 @@ export function QuickCaptureApp(): JSX.Element {
         setSubmitting(false)
       }
     },
-    [mode, submitting]
+    [mode, submitting, applyEditorText]
   )
 
   /** Save the buffer (if there's anything to save) and hide the window.

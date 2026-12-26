@@ -793,3 +793,140 @@ describe('Quick Note add-task button (Kiran, 2026-12-12)', () => {
     expect(view.state.doc.toString()).toBe('Notes\n- [ ] \n')
   })
 })
+
+describe('Quick Note keeps a change made to its note elsewhere (Kiran, 2026-12-26)', () => {
+  let host: HTMLDivElement
+  let root: Root
+  const writeNote = vi.fn()
+  const listeners: Array<(ev: { kind: string; path: string; folder: string }) => void> = []
+  let disk = ''
+  const meeting = {
+    uid: 'review', key: 'review@1', title: 'Design review',
+    start: new Date(Date.now() + 60 * 60_000).toISOString(),
+    end: new Date(Date.now() + 90 * 60_000).toISOString(),
+    allDay: false, location: null, description: null, url: null, organizer: null,
+    attendees: [], recurring: false, feedId: 'f', feedName: 'Work'
+  }
+  const SAVED = '# Design review\n\n## Action items\n\n- [ ] Call Sam\n- [ ] Send the deck\n'
+  let path = ''
+
+  beforeEach(() => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    vi.clearAllMocks()
+    listeners.length = 0
+    localStorage.clear()
+    Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] })
+    Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect() })
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    })
+    disk = SAVED
+    writeNote.mockImplementation(async (p: string, body: string) => {
+      disk = body
+      return { path: p }
+    })
+    const options = { alwaysPinned: false, sidePanel: true, vaultRoot: null }
+    Object.defineProperty(window, 'zen', {
+      configurable: true,
+      value: {
+        listNotes: vi.fn(async () => []),
+        getVaultSettings: vi.fn(async () => null),
+        onVaultChange: vi.fn((cb: (ev: { kind: string; path: string; folder: string }) => void) => {
+          listeners.push(cb)
+          return vi.fn()
+        }),
+        getQuickCapturePinned: vi.fn(async () => false),
+        getQuickCaptureOptions: vi.fn(async () => options),
+        setQuickCaptureOptions: vi.fn(async () => options),
+        listLocalVaults: vi.fn(async () => []),
+        getCurrentVault: vi.fn(async () => ({ root: '/v/Work', name: 'Work' })),
+        scanTasks: vi.fn(async () => []),
+        calendarMeetings: vi.fn(async () => ({ meetings: [meeting], failures: [] })),
+        listTemplates: vi.fn(async () => []),
+        platformSync: () => 'darwin',
+        windowClose: vi.fn(),
+        createNote: vi.fn(async (folder: string, title: string, sub?: string) => {
+          path = `${folder}/${sub ? `${sub}/` : ''}${title}.md`
+          return { path, title, folder }
+        }),
+        writeNote,
+        readNote: vi.fn(async () => ({ body: disk }))
+      }
+    })
+    host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+  })
+
+  afterEach(() => {
+    act(() => root.unmount())
+    host.remove()
+  })
+
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 6; i++) await act(async () => await new Promise((r) => setTimeout(r, 0)))
+  }
+
+  /** Quick Note with the meeting's note open, as Create note leaves it. */
+  async function openMeeting(): Promise<EditorView> {
+    await act(async () => root.render(createElement(QuickCaptureApp)))
+    await settle()
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-quick-meeting-note]')!.click())
+    await settle()
+    // The note as the meeting template and a first save left it.
+    disk = SAVED
+    const view = EditorView.findFromDOM(host.querySelector('.cm-editor')!)!
+    act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: SAVED } }))
+    await act(async () => {
+      view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }))
+    })
+    await settle()
+    expect(disk).toBe(SAVED)
+    return view
+  }
+
+  /** A task ticked on Home in the main window: the file changes under Quick Note. */
+  async function tickElsewhere(): Promise<void> {
+    disk = disk.replace('- [ ] Call Sam', '- [x] Call Sam')
+    for (const cb of listeners) cb({ kind: 'change', path, folder: 'inbox' })
+    await settle()
+  }
+
+  it('shows the tick at once, and its next save keeps it', async () => {
+    const view = await openMeeting()
+    await tickElsewhere()
+    expect(view.state.doc.toString()).toContain('- [x] Call Sam')
+    await act(async () => {
+      view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }))
+    })
+    await settle()
+    expect(disk).toContain('- [x] Call Sam')
+  })
+
+  it('keeps both the tick and what is being typed here', async () => {
+    const view = await openMeeting()
+    act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: '- [ ] Book the room\n' } }))
+    await tickElsewhere()
+    expect(view.state.doc.toString()).toBe(
+      '# Design review\n\n## Action items\n\n- [x] Call Sam\n- [ ] Send the deck\n- [ ] Book the room\n'
+    )
+    await act(async () => {
+      view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }))
+    })
+    await settle()
+    expect(disk).toBe('# Design review\n\n## Action items\n\n- [x] Call Sam\n- [ ] Send the deck\n- [ ] Book the room\n')
+  })
+
+  it('merges a change it never heard about before it saves', async () => {
+    const view = await openMeeting()
+    act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: '- [ ] Book the room\n' } }))
+    disk = disk.replace('- [ ] Call Sam', '- [x] Call Sam')
+    await act(async () => {
+      view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }))
+    })
+    await settle()
+    expect(disk).toBe('# Design review\n\n## Action items\n\n- [x] Call Sam\n- [ ] Send the deck\n- [ ] Book the room\n')
+  })
+})

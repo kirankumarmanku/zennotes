@@ -15,6 +15,7 @@
  */
 
 import { deriveTitleFromBody, timestampTitle } from '@shared/quick-note-title'
+import { mergeCloudSyncText } from '@shared/cloud-sync-merge'
 
 export { deriveTitleFromBody, timestampTitle }
 
@@ -73,4 +74,36 @@ export function planQuickCaptureSave(
     return { op: 'rename', path: note.path, title, body: out }
   }
   return { op: 'write', path: note.path, body: out }
+}
+
+/**
+ * The text Quick Note's editor should hold once the note it has open changed
+ * on disk under it: `base` is the body it last read or wrote, `local` what
+ * the editor holds, `disk` the body now. Quick Note keeps the note in its own
+ * window, so a task ticked on Home in the main window, or the widget, changed
+ * the file while Quick Note still held the old line, and its next save wrote
+ * the old line back (Kiran, 2026-12-26). Nothing typed here since: the disk's
+ * text. Typing here too: both, merged line by line; where both changed the
+ * same line, the line as typed here wins, since it is what is on screen.
+ */
+export function quickCaptureBodyAfterDiskChange(base: string, local: string, disk: string): string {
+  if (disk === base) return local
+  if (local === base || local.trimEnd() === base.trimEnd()) return disk
+  return mergeCloudSyncText(base, local, disk).text
+}
+
+/** The one replacement that turns `from` into `to`: the span between their
+ *  common start and common end, so the editor keeps the caret where it was
+ *  in text that did not change. Null when they are the same. */
+export function minimalTextChange(from: string, to: string): { from: number; to: number; insert: string } | null {
+  if (from === to) return null
+  let start = 0
+  const max = Math.min(from.length, to.length)
+  while (start < max && from.charCodeAt(start) === to.charCodeAt(start)) start++
+  let end = 0
+  while (
+    end < max - start &&
+    from.charCodeAt(from.length - 1 - end) === to.charCodeAt(to.length - 1 - end)
+  ) end++
+  return { from: start, to: from.length - end, insert: to.slice(start, to.length - end) }
 }
