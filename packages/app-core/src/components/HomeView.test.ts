@@ -418,6 +418,32 @@ describe('HomeView: the day comes first, as in the older Zotly app', () => {
     return EditorView.findFromDOM(el!)!
   }
 
+  it("draws today's note's tasks and bullets as the note's own editor does, not as raw '- ' (Kiran, 2026-12-26)", async () => {
+    const path = `inbox/Daily Notes/${todayIso}.md`
+    ;(window as { zen?: unknown }).zen = {
+      ...(originalZen as object),
+      calendarMeetings: vi.fn(async () => ({ meetings: [], failures: [] })),
+      writeNote: vi.fn(async () => ({ ...dayNote(), path }))
+    }
+    useStore.setState({
+      livePreview: true,
+      notes: [note('Plans', 1), dayNote()],
+      noteContents: { [path]: { ...dayNote(), body: 'Morning\n\n- [ ] Water plants\n- Pick up the keys\n' } },
+      noteDirty: {},
+      vaultSettings: {
+        ...originalState.vaultSettings,
+        dailyNotes: { ...originalState.vaultSettings.dailyNotes, enabled: true }
+      }
+    })
+    await render()
+    const lines = [...host.querySelectorAll('[data-home-day-note] .cm-line')]
+    const task = lines.find((l) => l.textContent?.includes('Water plants'))!
+    expect(task.querySelector('.cm-task-checkbox')).not.toBeNull()
+    expect(task.textContent?.trimStart().startsWith('-')).toBe(false)
+    const bullet = lines.find((l) => l.textContent?.includes('Pick up the keys'))!
+    expect(bullet.textContent?.trimStart().startsWith('-')).toBe(false)
+  })
+
   it("puts Today, Tasks and Meetings above Recent, with today's note open to write in", async () => {
     const openTodayDailyNote = vi.fn(async () => {})
     const calendarMeetings = vi.fn(async () => ({ meetings: [], failures: [] }))

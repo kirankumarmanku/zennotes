@@ -30,6 +30,7 @@ import { customCodeFenceHighlightExtension } from '../lib/cm-custom-code-languag
 import { markdownLinkExtension } from '../lib/cm-markdown-links'
 import { listIndentWidth, markdownListIndentPlugin } from '../lib/cm-markdown-list-indent'
 import { livePreviewPlugin } from '../lib/cm-live-preview'
+import { wysiwygBlocksPlugin } from '../lib/cm-wysiwyg-blocks'
 import { sourceRevealExtension } from '../lib/cm-source-reveal'
 import { frontmatterStyle, frontmatterTagExtension } from '../lib/cm-frontmatter'
 import { slashCommandRender, slashCommandSource } from '../lib/cm-slash-commands'
@@ -92,7 +93,10 @@ export function buildEmbeddedNoteExtensions({
     frontmatterTagExtension,
     syntaxHighlighting(paperHighlight),
     syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
-    s0.livePreview ? livePreviewPlugin : [],
+    // The note's own editor draws its list marks too: a task line reads
+    // "☐ Water plants", a bullet "•", where Home's card showed the raw "- "
+    // before every checkbox (Kiran, 2026-12-26).
+    s0.livePreview ? [livePreviewPlugin, wysiwygBlocksPlugin] : [],
     tooltips({ parent: document.body }),
     autocompletion({
       defaultKeymap: false,
