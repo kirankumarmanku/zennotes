@@ -221,6 +221,11 @@ describe('HomeView: Tasks leaves empty tasks out (#1026)', () => {
     expect(rows()).toHaveLength(2)
     expect(rows()[0]).toContain('Pick up the parcel')
     expect(rows()[0]).toContain('Tomorrow')
+    // The day sits under the task with the note's name, not beside it: on a
+    // narrow phone with larger text it cut the task short (Kiran, 2026-12-26).
+    const day = section().querySelector('[data-home-task-day]')!
+    expect(day.textContent).toBe('Tomorrow')
+    expect(day.closest('[data-home-task-meta]')).not.toBeNull()
     expect(rows()[1]).toContain('Plan the trip')
     expect(rows().join(' ')).not.toContain('Fix the bike')
     expect(rows().join(' ')).not.toContain('Read the lease')
@@ -289,10 +294,10 @@ describe('HomeView: Tasks leaves empty tasks out (#1026)', () => {
     // The task has a line of its own and the meeting's name sits under it, so
     // no name, however long, leaves the task without room (Kiran, 2026-12-26:
     // "it is showing meeting name instead of task").
-    const line = section().querySelector('[data-home-task-line]')!
-    expect(line.textContent).toContain('Send the deck to Priya')
-    expect(line.contains(label)).toBe(false)
-    expect(label.parentElement).toBe(line.parentElement)
+    const text = section().querySelector('[data-home-task-text]')!
+    expect(text.textContent).toBe('Send the deck to Priya')
+    expect(text.contains(label)).toBe(false)
+    expect(text.parentElement).toBe(section().querySelector('[data-home-item]'))
     expect(label.className).not.toContain('shrink-0')
   })
 
