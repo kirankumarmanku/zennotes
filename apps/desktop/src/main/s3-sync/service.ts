@@ -18,6 +18,7 @@ import {
   type S3SyncVaultFiles,
   type S3SyncVaultRef
 } from '@zennotes/shared-domain/s3-sync-host-service'
+import type { ReadableCopyOptions } from '@zennotes/shared-domain/readable-copy-runner'
 import { decodeS3SyncContent, S3SyncError } from '@zennotes/shared-domain/s3-sync-remote'
 import { createDesktopCloudSyncCoordinator, DesktopCloudSyncStateStore } from '@zennotes/cloud-node/cloud-sync-filesystem'
 import { cloudSyncUploadSource } from '@zennotes/cloud-node/cloud-sync-upload-source'
@@ -53,6 +54,8 @@ export interface S3SyncServiceDependencies {
   /** Draft saves in other windows on the folder, before a run touches it. */
   withWindowSync?(root: string, run: () => Promise<CloudSyncRunSummary>): Promise<CloudSyncRunSummary>
   now?: () => number
+  /** On unless a test turns it off with null. */
+  readableCopy?: ReadableCopyOptions | null
 }
 
 export class S3SyncService {
@@ -75,6 +78,7 @@ export class S3SyncService {
         : {}),
       ...(dependencies.now ? { now: dependencies.now } : {}),
       words: { device: 'computer' },
+      ...(dependencies.readableCopy === null ? {} : { readableCopy: dependencies.readableCopy ?? {} }),
       resolveContent: resolveS3SyncUploadBytes,
       vaultFiles: (vault: S3SyncVaultRef) => desktopVaultFiles(vault.root),
       persistence: {
@@ -132,6 +136,11 @@ export class S3SyncService {
 
   resolveConflict(root: string, conflictId: unknown, choice: unknown): Promise<void> {
     return this.host.resolveConflict(ref(root), conflictId, choice)
+  }
+
+  /** For tests: resolves when the readable copy has nothing left to do now. */
+  copySettled(root: string): Promise<void> {
+    return this.host.copySettled(ref(root))
   }
 
   conflictPreview(root: string, conflictId: unknown): Promise<S3SyncConflictPreview> {

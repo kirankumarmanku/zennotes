@@ -52,7 +52,7 @@ function phone(): { host: TestHost; vault: PortableVault<MemoryVaultFileSystem>;
     http: driveHttp()
   })
   resetMobileGoogleDriveSync()
-  configureMobileS3Sync({ createStore: () => bucket })
+  configureMobileS3Sync({ readableCopy: null, createStore: () => bucket })
   return { host, vault: new PortableVault('Notes', new MemoryVaultFileSystem(`phone-${Math.random()}`)), opened }
 }
 
@@ -91,6 +91,9 @@ describe('Google Drive sync on a phone', () => {
     assert.deepEqual((await listMobileGoogleDriveFolders(one.vault, 'root')).map((folder) => folder.name), ['Picked'])
     const first = await connectMobileGoogleDrive(one.vault, { folderId: 'notes-folder', vaultName: 'Notes' })
     assert.equal(first.pushed, 1)
+    // The note itself lands in the picked folder too, through native HTTP.
+    for (let i = 0; i < 400 && !drive.tree()['hello.md']; i += 1) await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.equal(drive.tree()['hello.md'], 'from the phone\n')
 
     const two = phone()
     await signInMobileGoogleDrive(two.vault)

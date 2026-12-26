@@ -27,6 +27,9 @@ import {
   type S3ObjectStore
 } from './s3-object-store'
 import { createS3SyncRemote, ensureS3SyncVault, S3SyncError, type S3SyncRemote, type S3SyncUploadSource } from './s3-sync-remote'
+import { ReadableCopyRunner, type ReadableCopyOptions, type SavedCopyStatus } from './readable-copy-runner'
+import type { ReadableCopyStore } from './readable-copy'
+import { createS3ReadableCopyStore } from './readable-copy-s3'
 import {
   readZotlyLegacyNotes,
   ZOTLY_LEGACY_PREFIX,
@@ -97,6 +100,8 @@ export interface S3SyncVaultSettings {
   /** The `created_at` of the vault.json this device last synced with: one
    *  made again later (the vault emptied or moved by hand) is a new vault. */
   vaultCreatedAt?: string | null
+  /** The readable copy as this device last saw it, for Settings. */
+  copy?: SavedCopyStatus | null
 }
 
 export interface S3SyncLegacyImport {
@@ -181,6 +186,9 @@ export interface S3SyncHostServiceDependencies {
   timeZone?: string
   words?: S3SyncHostWords
   now?: () => number
+  /** Keep the readable copy of the vault's files beside its sync data
+   *  (readable-copy.ts), after each sync. Left out, this device keeps none. */
+  readableCopy?: ReadableCopyOptions
   /**
    * For a sync target other than an S3 bucket that reuses this service over
    * its own object store (Google Drive): its sentences for errors, its name
@@ -197,6 +205,10 @@ export interface S3SyncHostServiceDependencies {
     notConfigured: string
     /** Files the remote moves at once; S3's default (6) when left out. */
     remoteConcurrency?: number
+    /** Where the readable copy goes; in the bucket when left out. */
+    createCopyStore?(settings: S3SyncVaultSettings, secret: string): ReadableCopyStore
+    /** True for a reason there can be no copy at all, not a failure. */
+    copyUnavailable?(error: unknown): boolean
   }
 }
 
@@ -238,9 +250,11 @@ export class S3SyncHostService {
   private settingsCache: S3SyncSettingsFile | null = null
   private readonly now: () => number
   private readonly device: string
+  private readonly copies: ReadableCopyRunner | null
 
   constructor(private readonly dependencies: S3SyncHostServiceDependencies) {
     this.now = dependencies.now ?? Date.now
+    this.copies = dependencies.readableCopy ? new ReadableCopyRunner(dependencies.readableCopy, this.now) : null
     this.device = dependencies.words?.device ?? 'computer'
   }
 
@@ -283,6 +297,7 @@ export class S3SyncHostService {
       progress: this.runs.has(vault.key) ? (this.progress.get(vault.key) ?? null) : null,
       syncingSince: this.runs.has(vault.key) ? (this.started.get(vault.key) ?? null) : null,
       conflicts,
+      ...(this.copies && settings ? { copy: this.copies.status(vault.key, settings.copy) } : {}),
       legacyImport: settings?.legacyImport
         ? {
             at: settings.legacyImport.at,
@@ -361,7 +376,8 @@ export class S3SyncHostService {
       lastSyncedAt: current?.lastSyncedAt ?? null,
       lastError: null,
       bootstrapConflicts: current?.bootstrapConflicts ?? [],
-      legacyImport: current?.legacyImport ?? null
+      legacyImport: current?.legacyImport ?? null,
+      copy: current?.copy ?? null
     }))
     return await this.sync(vault)
   }
@@ -418,8 +434,10 @@ export class S3SyncHostService {
   async disconnect(vault: S3SyncVaultRef): Promise<void> {
     // A run can take minutes on a large vault: stop it rather than wait.
     this.cancelRun(vault)
+    this.copies?.stop(vault.key)
     await this.exclusive(vault.key, async () => {
       this.remotes.delete(vault.key)
+      this.copies?.stop(vault.key)
       const vaultId = (await this.vaultSettings(vault))?.vaultId ?? null
       await this.updateSettings(vault, () => null)
       await this.dependencies.secrets.delete(vault.key)
@@ -563,6 +581,7 @@ export class S3SyncHostService {
             }
           : null
       )
+      await this.copyAfterRun(vault).catch(() => undefined)
       return {
         cursor: result.state.cursor,
         pulled: result.pulled,
@@ -587,6 +606,58 @@ export class S3SyncHostService {
     } finally {
       await this.dependencies.afterChange?.(vault).catch(() => undefined)
     }
+  }
+
+  // --- The readable copy -----------------------------------------------------
+
+  /** Start the copy's next pass. It waits for this run to end, and nothing
+   *  waits for it. */
+  private async copyAfterRun(vault: S3SyncVaultRef): Promise<void> {
+    const remote = this.remotes.get(vault.key)
+    const settings = await this.vaultSettings(vault)
+    if (!this.copies || !remote || !settings) return
+    const secret = await this.dependencies.secrets.get(vault.key)
+    if (!secret) return
+    const target = this.dependencies.target
+    this.copies.after({
+      key: vault.key,
+      fingerprint: remote.fingerprint,
+      createStore: () =>
+        target?.createCopyStore
+          ? target.createCopyStore(settings, secret)
+          : createS3ReadableCopyStore({
+              store: this.store({
+                bucket: settings.bucket,
+                region: settings.region,
+                endpoint: settings.endpoint,
+                forcePathStyle: settings.forcePathStyle,
+                credentials: { accessKeyId: settings.accessKeyId, secretAccessKey: secret }
+              }),
+              prefix: settings.prefix,
+              vaultId: settings.vaultId,
+              bucket: settings.bucket
+            }),
+      remote: remote.remote,
+      vaultId: settings.vaultId,
+      vaultCreatedAt: settings.vaultCreatedAt ?? null,
+      whileIdle: async () => {
+        for (let run = this.runs.get(vault.key); run; run = this.runs.get(vault.key)) await run.catch(() => undefined)
+      },
+      describeError: (error) =>
+        target?.copyUnavailable?.(error)
+          ? { message: error instanceof Error ? error.message : String(error), unavailable: true }
+          : { message: this.describe(error, settings.bucket) },
+      save: async (copy) => {
+        await this.updateSettings(vault, (current) =>
+          current && current.vaultId === settings.vaultId && current.bucket === settings.bucket ? { ...current, copy } : current
+        )
+      }
+    })
+  }
+
+  /** For tests: resolves when the readable copy has nothing left to do now. */
+  async copySettled(vault: S3SyncVaultRef): Promise<void> {
+    await this.copies?.settled(vault.key)
   }
 
   // --- Conflicts ----------------------------------------------------------

@@ -99,6 +99,7 @@ describe('shouldSyncVaultPath', () => {
     // and uploading them would hand the question to every other device too.
     '.zennotes/vault.cloud-conflict.json',
     '.git/config',
+    '.zotly/vaults/notes/log/000000000001.json',
     'vendor/project/.svn/entries',
     'node_modules/package/index.js',
     'zennotes-cloud-sync/links/vault.json',

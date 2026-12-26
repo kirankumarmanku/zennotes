@@ -36,7 +36,7 @@ let bucket: ReturnType<typeof createMemoryS3ObjectStore>
 
 function device(word: string, key: string): { host: TestHost; vault: PortableVault<MemoryVaultFileSystem> } {
   const host = installTestHost({ shell: { deviceWord: word } })
-  configureMobileS3Sync({ createStore: () => bucket })
+  configureMobileS3Sync({ readableCopy: null, createStore: () => bucket })
   return { host, vault: new PortableVault('Notes', new MemoryVaultFileSystem(key)) }
 }
 
@@ -120,7 +120,7 @@ function nativePhone(folder: NativeS3Folder, storage?: TestHost['storage'], secr
     ...(storage ? { storage } : {}),
     ...(secrets ? { secrets } : {})
   })
-  configureMobileS3Sync({ createStore: () => bucket })
+  configureMobileS3Sync({ readableCopy: null, createStore: () => bucket })
   return { host, http, vault: new PortableVault('Notes', folder) }
 }
 
@@ -162,7 +162,7 @@ describe('mobile S3 sync', () => {
 
     // Back on the phone: its own host and fresh service, same bucket.
     installTestHost({ shell: { deviceWord: 'iPhone' }, storage: phone.host.storage, secrets: phone.host.secrets })
-    configureMobileS3Sync({ createStore: () => bucket })
+    configureMobileS3Sync({ readableCopy: null, createStore: () => bucket })
     const back = await syncMobileS3Vault(phone.vault)
     assert.equal(back.pulled, 1)
     assert.equal(await phone.vault.fs.readText('inbox/idea.md'), '# Idea\n\nEdited on the Mac.\n')
@@ -256,7 +256,7 @@ describe('mobile S3 sync', () => {
       await syncMobileS3Vault(mac.vault)
 
       installTestHost({ shell: { deviceWord: 'iPhone' }, storage: phone.host.storage, secrets: phone.host.secrets })
-      configureMobileS3Sync({ createStore: () => bucket })
+      configureMobileS3Sync({ readableCopy: null, createStore: () => bucket })
       const back = await syncMobileS3Vault(phone.vault)
       assert.equal(back.pulled, 1)
       assert.equal(await phone.vault.fs.readText('inbox/a.md'), 'edited on the Mac\n')
@@ -280,7 +280,7 @@ describe('mobile S3 sync', () => {
       await syncMobileS3Vault(mac.vault)
 
       installTestHost({ shell: { deviceWord: 'iPhone' }, storage: phone.host.storage, secrets: phone.host.secrets })
-      configureMobileS3Sync({ createStore: () => bucket })
+      configureMobileS3Sync({ readableCopy: null, createStore: () => bucket })
       await phone.vault.fs.writeText('inbox/a.md', 'the phone says\n')
       const result = await syncMobileS3Vault(phone.vault)
       assert.equal(result.conflicts, 1)
@@ -440,7 +440,7 @@ describe('mobile S3 sync', () => {
       shell: { deviceWord: 'iPhone' },
       vaults: { syncsElsewhere: async () => 'This vault is in iCloud Drive.' }
     })
-    configureMobileS3Sync({ createStore: () => bucket })
+    configureMobileS3Sync({ readableCopy: null, createStore: () => bucket })
     void host
     const vault = new PortableVault('Notes', new MemoryVaultFileSystem('icloud/vault'))
     await assert.rejects(saveMobileS3Sync(vault, input), /iCloud Drive/)
@@ -470,7 +470,7 @@ describe('mobile S3 sync', () => {
 
       // The Keychain lost the key: the run fails before it reaches the bucket.
       phone.host.secrets.values.clear()
-      configureMobileS3Sync({ createStore: () => bucket })
+      configureMobileS3Sync({ readableCopy: null, createStore: () => bucket })
       await assert.rejects(syncMobileS3Vault(phone.vault), /secret access key is missing/)
       const after = await getMobileS3SyncStatus(phone.vault)
       assert.match(after.lastError ?? '', /secret access key is missing from this iPhone/)

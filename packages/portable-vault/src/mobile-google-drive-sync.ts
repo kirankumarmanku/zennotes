@@ -16,7 +16,7 @@ import type { S3SyncSettingsFile, S3SyncVaultRef } from '@zennotes/shared-domain
 import { portableHost } from './host'
 import { createHostFetch } from './host-fetch'
 import { getMobileCloudVaultLink } from './mobile-cloud-sync'
-import { createMobileScanCachedCoordinator, mobileSyncTargetLock, mobileSyncTargetStorage } from './mobile-s3-sync'
+import { createMobileScanCachedCoordinator, MOBILE_READABLE_COPY, mobileSyncTargetLock, mobileSyncTargetStorage } from './mobile-s3-sync'
 import type { PortableVault } from './vault-fs'
 
 /**
@@ -105,6 +105,7 @@ function hostService(): GoogleDriveSyncHostService {
     unavailableReason: 'Google Drive sync needs a Google client id in this build of Zotly.',
     words: { device: device() },
     fetchImplementation: createHostFetch(),
+    readableCopy: MOBILE_READABLE_COPY,
     withRun: (vault, run) => mobileSyncTargetLock.run(vault.key, run),
     secrets: {
       async get(key) {

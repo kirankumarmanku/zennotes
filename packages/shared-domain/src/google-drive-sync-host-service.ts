@@ -23,14 +23,19 @@ import {
 import {
   createGoogleDriveObjectStore,
   GoogleDriveClient,
-  GOOGLE_DRIVE_FOLDER_MIME,
   googleDriveFolderName,
-  googleDriveQueryLiteral,
   GoogleDriveRequestError,
   listGoogleDriveFolders,
   listGoogleDriveSyncVaults,
   type GoogleDriveTokenSource
 } from './google-drive-object-store'
+import { GOOGLE_DRIVE_DATA_FOLDER_KEY, settleGoogleDriveDataFolder, findGoogleDriveDataFolder } from './google-drive-data-folder'
+import {
+  createGoogleDriveReadableCopyStore,
+  GOOGLE_DRIVE_COPY_WRITES,
+  GoogleDriveCopyUnavailableError
+} from './readable-copy-drive'
+import type { ReadableCopyOptions } from './readable-copy-runner'
 import {
   describeS3SyncError,
   S3SyncHostService,
@@ -67,11 +72,15 @@ function safeVaultId(name: string): string | null {
  * S3's (their own file, folder and secret names), so the two never read
  * each other's records.
  *
- * Inside the folder the person picks, Zotly writes one folder, `zotly/`,
- * holding `vaults/<vault>/` exactly as a bucket would.
+ * Inside the folder the person picks, Zotly keeps its sync data in one
+ * folder, `.zotly`, holding `vaults/<vault>/` exactly as a bucket would, and
+ * beside it the readable copy: the vault's own folders and files
+ * (readable-copy-drive.ts). `.zotly` was `zotly` in older builds; the first
+ * run here renames it (google-drive-data-folder.ts). In the store's keys and
+ * in saved settings it stays `zotly/`.
  *
  * The picked folder is the vault: every device that picks it syncs the same
- * notes, whatever each calls its vault. `zotly/folder.json` names the one
+ * notes, whatever each calls its vault. `.zotly/folder.json` names the one
  * vault the folder syncs; the first device to pick an empty folder writes
  * it. A folder that already held more than one vault (from before this
  * record) gets the one most recently changed, and a device still on another
@@ -118,6 +127,10 @@ export interface GoogleDriveSyncHostDependencies {
   afterChange?(vault: S3SyncVaultRef): Promise<void>
   words?: S3SyncHostWords
   now?: () => number
+  /** Keep the vault's files readable in the picked folder too. */
+  readableCopy?: ReadableCopyOptions
+  /** For tests: skip the waits between Drive requests. */
+  sleep?: (ms: number) => Promise<void>
 }
 
 export class GoogleDriveSyncHostService {
@@ -141,6 +154,7 @@ export class GoogleDriveSyncHostService {
       createStore: (connection) =>
         createGoogleDriveObjectStore({
           rootFolderId: connection.bucket,
+          dataFolderKey: GOOGLE_DRIVE_DATA_FOLDER_KEY,
           token: this.tokenSource(connection.credentials.secretAccessKey),
           ...(dependencies.fetchImplementation ? { fetchImplementation: dependencies.fetchImplementation } : {})
         }),
@@ -150,7 +164,22 @@ export class GoogleDriveSyncHostService {
       ...(dependencies.afterChange ? { afterChange: dependencies.afterChange } : {}),
       ...(dependencies.words ? { words: dependencies.words } : {}),
       ...(dependencies.now ? { now: dependencies.now } : {}),
+      ...(dependencies.readableCopy ? { readableCopy: dependencies.readableCopy } : {}),
       target: {
+        createCopyStore: (settings, token) =>
+          createGoogleDriveReadableCopyStore({
+            // Its own client, so its writes queue behind none of the sync's.
+            client: new GoogleDriveClient(this.tokenSource(token), {
+              ...(dependencies.fetchImplementation ? { fetchImplementation: dependencies.fetchImplementation } : {}),
+              ...(dependencies.sleep ? { sleep: dependencies.sleep } : {}),
+              maxWrites: GOOGLE_DRIVE_COPY_WRITES
+            }),
+            pickedFolderId: settings.bucket,
+            folderName: this.folderNames.get(settings.bucket) ?? null,
+            vaultId: settings.vaultId,
+            ...(dependencies.sleep ? { sleep: dependencies.sleep } : {})
+          }),
+        copyUnavailable: (error) => error instanceof GoogleDriveCopyUnavailableError,
         describeError: (error, folderId) => describeGoogleDriveSyncError(error, this.folderNames.get(folderId) ?? null),
         remoteName: (settings) => `Google Drive (${this.folderNames.get(settings.bucket) ?? 'folder'})`,
         legacyImport: false,
@@ -220,6 +249,7 @@ export class GoogleDriveSyncHostService {
       syncing: s3.syncing,
       progress: s3.progress ?? null,
       syncingSince: s3.syncingSince ?? null,
+      ...(s3.copy ? { copy: s3.copy } : {}),
       conflicts: s3.conflicts
     }
   }
@@ -393,7 +423,7 @@ export class GoogleDriveSyncHostService {
   }
 
   /**
-   * The name of the vault the folder syncs: the one `zotly/folder.json`
+   * The name of the vault the folder syncs: the one `.zotly/folder.json`
    * names, or (first time) the vault already there that changed last, or a
    * new one named `fallback`, written down so every device agrees.
    */
@@ -402,6 +432,7 @@ export class GoogleDriveSyncHostService {
     if (!token) throw new S3SyncInputError('Sign in to Google first.')
     const store = createGoogleDriveObjectStore({
       rootFolderId: folderId,
+      dataFolderKey: GOOGLE_DRIVE_DATA_FOLDER_KEY,
       token: this.tokenSource(token),
       ...(this.dependencies.fetchImplementation ? { fetchImplementation: this.dependencies.fetchImplementation } : {})
     })
@@ -422,17 +453,11 @@ export class GoogleDriveSyncHostService {
     const remember = (name: string): string => name
     // Zotly's folder moved away or made again (a backup moved by hand): the
     // kept remote still knows the old folder's ids, so read afresh.
+    // Give it its new name on the way; sync works under either, so a rename
+    // Drive refuses, or one cut short, only waits for the next run.
+    const client = await this.driveClient(vault)
     const dataFolder =
-      (
-        await (await this.driveClient(vault)).listAll(
-          [
-            `${googleDriveQueryLiteral(folderId)} in parents`,
-            `name = ${googleDriveQueryLiteral(GOOGLE_DRIVE_SYNC_PREFIX.replace(/\/$/, ''))}`,
-            'trashed = false',
-            `mimeType = '${GOOGLE_DRIVE_FOLDER_MIME}'`
-          ].join(' and ')
-        )
-      ).sort((a, b) => (a.createdTime < b.createdTime ? -1 : a.createdTime > b.createdTime ? 1 : a.id < b.id ? -1 : 1))[0]?.id ?? null
+      (await settleGoogleDriveDataFolder(client, folderId, this.now).catch(() => findGoogleDriveDataFolder(client, folderId)))?.id ?? null
     if (this.dataFolders.has(folderId) && this.dataFolders.get(folderId) !== dataFolder) this.inner.forgetRemote(vault)
     this.dataFolders.set(folderId, dataFolder)
     const named = await read()
@@ -458,6 +483,11 @@ export class GoogleDriveSyncHostService {
       return name
     }
     return remember(name)
+  }
+
+  /** For tests: resolves when the readable copy has nothing left to do now. */
+  copySettled(vault: S3SyncVaultRef): Promise<void> {
+    return this.inner.copySettled(vault)
   }
 
   async resolveConflict(vault: S3SyncVaultRef, conflictId: unknown, choice: unknown): Promise<void> {

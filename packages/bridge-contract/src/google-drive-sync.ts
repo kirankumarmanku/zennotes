@@ -14,7 +14,8 @@ import type {
   S3SyncConflictPreview,
   S3SyncConflictSummary,
   S3SyncProgress,
-  S3SyncRunResult
+  S3SyncRunResult,
+  SyncCopyStatus
 } from './s3-sync.js'
 
 export type GoogleDriveSyncConflictChoice = S3SyncConflictChoice
@@ -47,6 +48,8 @@ export interface GoogleDriveSyncStatus {
   syncing: boolean
   progress?: S3SyncProgress | null
   syncingSince?: number | null
+  /** The readable copy of the vault's files in the picked folder. */
+  copy?: SyncCopyStatus | null
   conflicts: S3SyncConflictSummary[]
 }
 

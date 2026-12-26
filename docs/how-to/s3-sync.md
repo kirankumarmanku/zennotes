@@ -5,6 +5,31 @@ Each device runs the same sync engine as ZenNotes Cloud; the bucket holds an
 append-only change log, the file bytes and periodic snapshots
 (`packages/shared-domain/src/s3-sync-remote.ts` describes the layout).
 
+## What is in the bucket
+
+Inside the folder you name in Settings (`zotly/` by default):
+
+```
+zotly/
+  notes/<vault>/      your folders and notes, to read: Inbox/plan.md, assets/photo.png, ...
+  vaults/<vault>/     Zotly's sync data: the change log, file bytes and snapshots
+```
+
+`<vault>` is the vault name from Settings in lower case with hyphens, so
+"Personal 2" is `personal-2`.
+
+`notes/` is a one-way copy. After a sync, renames, edits and deletes in Zotly
+reach it within about a minute; the app's own settings (`.zennotes/`) are left out. Edits
+made in the bucket don't come back into Zotly. Zotly only ever replaces or
+removes files there that it wrote itself: each carries the metadata
+`x-amz-meta-zotly-copy`, and a file without it is left alone, whatever its
+name. A copy that fails never stops a sync; Settings, S3 sync says how far it
+is, and names the files it could not copy or remove.
+
+In Google Drive the sync data sits in a folder called `.zotly`. In a bucket it
+stays in `vaults/`: S3 cannot rename a folder, only copy every object and
+delete the old ones, and a device still using the old name would split off.
+
 ## What the bucket needs
 
 - **Conditional writes.** Sync claims each log entry with `If-None-Match: *`.
@@ -29,12 +54,21 @@ append-only change log, the file bytes and periodic snapshots
       "Action": "s3:ListBucket",
       "Resource": "arn:aws:s3:::YOUR-BUCKET",
       "Condition": { "StringLike": { "s3:prefix": "zotly/*" } }
+    },
+    {
+      "Effect": "Allow",
+      "Action": "s3:DeleteObject",
+      "Resource": "arn:aws:s3:::YOUR-BUCKET/zotly/notes/*"
     }
   ]
 }
 ```
 
-No `s3:DeleteObject` is needed: sync never deletes objects.
+`s3:DeleteObject` is only for the readable copy, and only under `notes/`:
+sync itself never deletes objects. Without it everything still syncs and new
+and edited notes still reach the copy, but the old file of a renamed or
+deleted note stays there. Settings lists those files, and Zotly clears them
+within an hour of the permission being added.
 
 ## Turning it on in the desktop app
 
@@ -54,7 +88,8 @@ either ZenNotes Cloud or S3, not both.
 
 ## Large files
 
-Files of any size sync, including attachments over 5 MiB such as PDFs.
+Files of any size sync, including attachments over 5 MiB such as PDFs. For the
+readable copy, a phone leaves files over 20 MiB to a computer.
 
 The desktop app does not hold a file over 5 MiB in memory while it scans the
 vault: the scan records only the file's length and SHA-256 and remembers, on

@@ -24,6 +24,15 @@ export interface S3PutOptions {
   /** Write only when the object's current ETag is this one. */
   ifMatch?: string
   contentType?: string
+  /** Kept with the object (`x-amz-meta-<name>`). Plain ASCII, lower-case names. */
+  metadata?: Record<string, string>
+}
+
+export interface S3ObjectHead {
+  etag: string
+  byteLength: number | null
+  /** Lower-case names, without the `x-amz-meta-` in front. */
+  metadata: Record<string, string>
 }
 
 export interface S3ObjectStore {
@@ -41,6 +50,12 @@ export interface S3ObjectStore {
    * sign links leave it out.
    */
   presign?(method: 'GET' | 'PUT', key: string, options: { expiresSeconds: number }): Promise<S3PresignedRequest>
+  /** What an object is, without its bytes; null when no object has this key.
+   *  Only the readable copy asks (readable-copy-s3.ts). */
+  head?(key: string): Promise<S3ObjectHead | null>
+  /** Remove an object. Sync itself never does; only the readable copy, for
+   *  files it wrote. A key without `s3:DeleteObject` is refused here. */
+  delete?(key: string): Promise<void>
 }
 
 export interface S3PresignedRequest {
@@ -251,14 +266,14 @@ export function createS3HttpObjectStore(options: S3HttpObjectStoreOptions): S3Ob
    * One request, sent again when no answer came (a phone's request that
    * timed out or lost its connection, a dropped socket) or S3 answered that it
    * could not serve it just now. Every call sync makes is safe to repeat: a
-   * GET or LIST reads; a PUT writes the same bytes to the same key, and a
+   * GET, HEAD or LIST reads; a DELETE of a key already gone succeeds; a PUT writes the same bytes to the same key, and a
    * conditional PUT whose first try did land comes back 412, which sync
    * already reads as "that key is taken" and re-checks against the bucket.
    * Without this, one dropped request out of the hundreds a large vault
    * needs failed the whole sync.
    */
   async function send(
-    method: 'GET' | 'PUT',
+    method: 'GET' | 'PUT' | 'HEAD' | 'DELETE',
     key: string | null,
     init: { query?: Record<string, string>; body?: Uint8Array; headers?: Record<string, string> } = {}
   ): Promise<Response> {
@@ -286,7 +301,7 @@ export function createS3HttpObjectStore(options: S3HttpObjectStoreOptions): S3Ob
   }
 
   async function signedRequest(
-    method: 'GET' | 'PUT',
+    method: 'GET' | 'PUT' | 'HEAD' | 'DELETE',
     key: string | null,
     init: { query?: Record<string, string>; body?: Uint8Array; headers?: Record<string, string> } = {}
   ): Promise<{ url: string; request: RequestInit }> {
@@ -390,6 +405,7 @@ export function createS3HttpObjectStore(options: S3HttpObjectStoreOptions): S3Ob
       if (putOptions.ifNoneMatch) headers['if-none-match'] = putOptions.ifNoneMatch
       if (putOptions.ifMatch) headers['if-match'] = putOptions.ifMatch
       if (putOptions.contentType) headers['content-type'] = putOptions.contentType
+      for (const [name, value] of Object.entries(putOptions.metadata ?? {})) headers[`x-amz-meta-${name.toLowerCase()}`] = value
       const response = await send('PUT', key, { body, headers })
       // 409 ConditionalRequestConflict: a competing conditional write was in
       // flight for the same key. Either way this writer did not get the key.
@@ -400,6 +416,27 @@ export function createS3HttpObjectStore(options: S3HttpObjectStoreOptions): S3Ob
       if (!response.ok) throw await failure(response, key)
       await response.body?.cancel()
       return { etag: response.headers.get('etag') ?? '' }
+    },
+    async head(key) {
+      const response = await send('HEAD', key)
+      if (response.status === 404) return null
+      if (!response.ok) throw await failure(response, key)
+      const metadata: Record<string, string> = {}
+      response.headers.forEach((value, name) => {
+        const lower = name.toLowerCase()
+        if (lower.startsWith('x-amz-meta-')) metadata[lower.slice('x-amz-meta-'.length)] = value
+      })
+      const length = response.headers.get('content-length')
+      return {
+        etag: response.headers.get('etag') ?? '',
+        byteLength: length !== null && /^\d+$/.test(length) ? Number(length) : null,
+        metadata
+      }
+    },
+    async delete(key) {
+      const response = await send('DELETE', key)
+      if (!response.ok && response.status !== 404) throw await failure(response, key)
+      await response.body?.cancel()
     },
     async list(prefix, listOptions = {}) {
       const keys: string[] = []
@@ -423,11 +460,26 @@ export function createS3HttpObjectStore(options: S3HttpObjectStoreOptions): S3Ob
 }
 
 /** An in-memory store with S3's conditional-write rules, for tests and demos. */
-export function createMemoryS3ObjectStore(): S3ObjectStore & { objects: Map<string, S3StoredObject> } {
+export function createMemoryS3ObjectStore(): S3ObjectStore & {
+  objects: Map<string, S3StoredObject>
+  metadata: Map<string, Record<string, string>>
+} {
   const objects = new Map<string, S3StoredObject>()
+  const metadata = new Map<string, Record<string, string>>()
   let counter = 0
   return {
     objects,
+    metadata,
+    async head(key) {
+      const found = objects.get(key)
+      return found
+        ? { etag: found.etag, byteLength: found.body.byteLength, metadata: { ...(metadata.get(key) ?? {}) } }
+        : null
+    },
+    async delete(key) {
+      objects.delete(key)
+      metadata.delete(key)
+    },
     async get(key) {
       const found = objects.get(key)
       return found ? { body: found.body.slice(), etag: found.etag } : null
@@ -438,6 +490,7 @@ export function createMemoryS3ObjectStore(): S3ObjectStore & { objects: Map<stri
       if (options.ifMatch && existing?.etag !== options.ifMatch) throw new S3PreconditionFailedError(key)
       const etag = `"${++counter}"`
       objects.set(key, { body: body.slice(), etag })
+      metadata.set(key, { ...(options.metadata ?? {}) })
       return { etag }
     },
     async list(prefix, options = {}) {

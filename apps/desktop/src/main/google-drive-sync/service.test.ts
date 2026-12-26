@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -6,6 +6,8 @@ import { createMemoryS3ObjectStore, type S3ObjectStore } from '@zennotes/shared-
 import { createFakeDrive } from '@zennotes/shared-domain/google-drive-fake'
 import { SyncTargetLock } from '@zennotes/shared-domain/sync-target-lock'
 import type { S3SyncSecrets } from '@zennotes/shared-domain/s3-sync-host-service'
+import { createGoogleDriveObjectStore } from '@zennotes/shared-domain/google-drive-object-store'
+import { createS3SyncRemote } from '@zennotes/shared-domain/s3-sync-remote'
 import { S3SyncService } from '../s3-sync/service'
 import { GoogleDriveSyncService } from './service'
 
@@ -76,6 +78,7 @@ async function computer(options: {
         secrets: driveSecrets,
         oauth: { clientId: 'client.apps.googleusercontent.com', clientSecret: 'not-secret' },
         openExternal: google.openExternal,
+        readableCopy: { minIntervalMs: 0 },
         fetchImplementation: options.drive.fetchImplementation,
         withRun: (vaultRoot, run) => lock.run(vaultRoot, run)
       })
@@ -119,7 +122,8 @@ describe('GoogleDriveSyncService', () => {
     expect(first.pushed).toBe(1)
     const status = await mac.drive!.status(mac.root)
     expect(status).toMatchObject({ configured: true, folderName: 'Picked', vaultName: 'Notes', lastError: null })
-    expect(drive.named('zotly')[0].parents).toEqual(['notes-folder'])
+    expect(drive.named('.zotly')[0].parents).toEqual(['notes-folder'])
+    expect(drive.named('zotly')).toHaveLength(0)
 
     // A second computer, its own sign-in, the same folder and vault name.
     const other = await computer({ drive, code: 'other' })
@@ -195,12 +199,12 @@ describe('GoogleDriveSyncService', () => {
     expect(await readFile(path.join(phone.root, 'b.md'), 'utf8')).toBe('b\n')
 
     // The person moves Zotly's folder out of the picked folder, as a backup.
-    drive.named('zotly')[0].parents = ['root']
+    drive.named('.zotly')[0].parents = ['root']
     await writeFile(path.join(mac.root, 'a.md'), 'a edited on the Mac\n')
 
     expect((await mac.drive!.sync(mac.root)).conflicts).toBe(0)
     expect(await readFile(path.join(mac.root, 'b.md'), 'utf8')).toBe('b\n')
-    expect(drive.named('zotly').filter((folder) => folder.parents[0] === 'notes-folder')).toHaveLength(1)
+    expect(drive.named('.zotly').filter((folder) => folder.parents[0] === 'notes-folder')).toHaveLength(1)
 
     expect((await phone.drive!.sync(phone.root)).conflicts).toBe(0)
     expect(await readFile(path.join(phone.root, 'a.md'), 'utf8')).toBe('a edited on the Mac\n')
@@ -341,5 +345,141 @@ describe('GoogleDriveSyncService', () => {
       ])
       expect(texts).toEqual(new Set(['laptop edit\n', 'phone edit\n']))
     }
+  })
+
+  describe('the folder older builds named “zotly”', () => {
+    /** What a build before the rename left: its folder under the old name. */
+    async function olderFolder() {
+      const drive = createFakeDrive({ rootId: 'notes-folder' })
+      drive.files.get('notes-folder')!.parents = ['root']
+      const mac = await computer({ drive, code: 'mac' })
+      await mac.drive!.signInWithGoogle(mac.root)
+      await mkdir(path.join(mac.root, 'Inbox'))
+      await writeFile(path.join(mac.root, 'Inbox', 'a.md'), 'a\n')
+      await writeFile(path.join(mac.root, 'b.md'), 'b\n')
+      await mac.drive!.connect(mac.root, { folderId: 'notes-folder', vaultName: 'Notes' })
+      await mac.drive!.copySettled(mac.root)
+      const data = drive.named('.zotly')[0]
+      data.name = 'zotly'
+      data.properties = {}
+      return { drive, mac, data }
+    }
+    /** An older build's view of the vault: by the old name only. */
+    const olderDevice = (drive: ReturnType<typeof createFakeDrive>) =>
+      createS3SyncRemote({
+        store: createGoogleDriveObjectStore({
+          rootFolderId: 'notes-folder',
+          token: async () => 'token',
+          fetchImplementation: drive.fetchImplementation,
+          sleep: async () => undefined
+        }),
+        prefix: 'zotly/'
+      })
+
+    it('gets its new name in place, and every device goes on from where it was', async () => {
+      const { drive, mac, data } = await olderFolder()
+      const files = [...drive.files.values()].filter((file) => file.parents[0] === data.id).map((file) => file.id)
+      await writeFile(path.join(mac.root, 'b.md'), 'b edited\n')
+      expect(await mac.drive!.sync(mac.root)).toMatchObject({ pushed: 1, pulled: 0, conflicts: 0 })
+      expect(data).toMatchObject({ name: '.zotly', trashed: false, parents: ['notes-folder'] })
+      expect([...drive.files.values()].filter((file) => file.parents[0] === data.id).map((file) => file.id)).toEqual(files)
+
+      const other = await computer({ drive, code: 'other' })
+      await other.drive!.signInWithGoogle(other.root)
+      expect(await other.drive!.connect(other.root, { folderId: 'notes-folder' })).toMatchObject({ pulled: 2, conflicts: 0 })
+      expect(await readFile(path.join(other.root, 'b.md'), 'utf8')).toBe('b edited\n')
+      // One stand-in, once: later runs make no more of them.
+      await mac.drive!.sync(mac.root)
+      expect(drive.named('zotly')).toHaveLength(1)
+      expect(drive.named('.zotly')).toHaveLength(1)
+      await mac.drive!.copySettled(mac.root)
+      expect(drive.tree()).toMatchObject({ 'Inbox/a.md': 'a\n', 'b.md': 'b edited\n' })
+    })
+
+    it('stops an older build with an error rather than let it start a second vault', async () => {
+      const { drive, mac } = await olderFolder()
+      const before = olderDevice(drive)
+      expect((await before.manifest('notes', {})).data).toHaveLength(2)
+      await mac.drive!.sync(mac.root)
+
+      const older = olderDevice(drive)
+      const count = drive.files.size
+      await expect(older.manifest('notes', {})).rejects.toThrow('Update-Zotly-on-this-device')
+      await expect(older.changes('notes', 1, 200)).rejects.toThrow('Update-Zotly-on-this-device')
+      await expect(
+        older.mutate('notes', { mutations: [{ type: 'delete', operation_id: 'x', item_id: 'y', base_revision: 1 }] } as never)
+      ).rejects.toThrow('Update-Zotly-on-this-device')
+      expect(drive.files.size).toBe(count)
+      // One that was already running keeps the ids it knows, so what it still
+      // sends lands in the renamed folder, where the others read it.
+      const item = (await before.manifest('notes', {})).data.find((entry) => entry.path === 'b.md')!
+      await before.mutate('notes', { mutations: [{ type: 'move', operation_id: 'late', item_id: item.item_id, base_revision: item.revision, path: 'late.md' }] } as never)
+      await mac.drive!.sync(mac.root)
+      expect(await readFile(path.join(mac.root, 'late.md'), 'utf8')).toBe('b\n')
+    })
+
+    it('keeps working under the old name when Drive refuses the rename, and leaves nothing behind', async () => {
+      const { drive, mac, data } = await olderFolder()
+      drive.locked.add(data.id)
+      await writeFile(path.join(mac.root, 'b.md'), 'b edited\n')
+      expect(await mac.drive!.sync(mac.root)).toMatchObject({ pushed: 1, conflicts: 0 })
+      expect(data.name).toBe('zotly')
+      expect(drive.named('zotly').filter((folder) => !folder.trashed)).toEqual([data])
+      drive.locked.clear()
+      await mac.drive!.sync(mac.root)
+      expect(data.name).toBe('.zotly')
+    })
+
+    it('leaves one stand-in when two devices rename at the same moment', async () => {
+      const { drive, mac } = await olderFolder()
+      const other = await computer({ drive, code: 'other' })
+      await other.drive!.signInWithGoogle(other.root)
+      await Promise.all([mac.drive!.sync(mac.root), other.drive!.connect(other.root, { folderId: 'notes-folder' })])
+      await Promise.all([mac.drive!.sync(mac.root), other.drive!.sync(other.root)])
+      expect(drive.named('.zotly').filter((folder) => !folder.trashed)).toHaveLength(1)
+      expect(drive.named('zotly').filter((folder) => !folder.trashed)).toHaveLength(1)
+      expect(await readFile(path.join(other.root, 'Inbox', 'a.md'), 'utf8')).toBe('a\n')
+    })
+
+    it('leaves a folder of the person’s own named zotly alone', async () => {
+      const drive = createFakeDrive({ rootId: 'notes-folder' })
+      drive.files.get('notes-folder')!.parents = ['root']
+      const mac = await computer({ drive, code: 'mac' })
+      drive.files.set('mine', { ...drive.files.get('notes-folder')!, id: 'mine', name: 'zotly', parents: ['notes-folder'] })
+      await mac.drive!.signInWithGoogle(mac.root)
+      await writeFile(path.join(mac.root, 'a.md'), 'a\n')
+      await mac.drive!.connect(mac.root, { folderId: 'notes-folder', vaultName: 'Notes' })
+      expect(drive.files.get('mine')).toMatchObject({ name: 'zotly', trashed: false })
+      expect([...drive.files.values()].filter((file) => file.parents[0] === 'mine')).toEqual([])
+      expect(drive.named('.zotly')).toHaveLength(1)
+    })
+  })
+
+  it('keeps syncing, and says why, when the readable copy fails', async () => {
+    const drive = createFakeDrive({ rootId: 'notes-folder' })
+    drive.files.get('notes-folder')!.parents = ['root']
+    const root = await tempDir()
+    const google = browser('mac')
+    const service = new GoogleDriveSyncService({
+      storageDirectory: await tempDir(),
+      secrets: memorySecrets(),
+      oauth: { clientId: 'client.apps.googleusercontent.com', clientSecret: 'not-secret' },
+      openExternal: google.openExternal,
+      readableCopy: { minIntervalMs: 0 },
+      fetchImplementation: async (input, init) => {
+        const body = init?.body ? Buffer.from(init.body as Uint8Array).toString('latin1') : ''
+        if (body.includes('zotlyPath')) {
+          return new Response(JSON.stringify({ error: { message: 'Full', errors: [{ reason: 'storageQuotaExceeded' }] } }), { status: 403 })
+        }
+        return drive.fetchImplementation(input, init)
+      }
+    })
+    await service.signInWithGoogle(root)
+    await writeFile(path.join(root, 'a.md'), 'a\n')
+    expect(await service.connect(root, { folderId: 'notes-folder', vaultName: 'Notes' })).toMatchObject({ pushed: 1 })
+    await service.copySettled(root)
+    const status = await service.status(root)
+    expect(status).toMatchObject({ lastError: null, copy: { state: 'error', error: 'Your Google Drive is full, so Zotly could not save notes to it.' } })
+    expect(status.lastSyncedAt).toBeTruthy()
   })
 })

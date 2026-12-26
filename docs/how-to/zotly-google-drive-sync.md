@@ -61,17 +61,52 @@ browser (Safari on the iPhone). After you allow access, pick a folder and
 press Sync with *folder*.
 
 The folder is the vault: every device that picks it syncs the same notes,
-whatever each device calls its vault. `zotly/folder.json` names the one vault
+whatever each device calls its vault. `.zotly/folder.json` names the one vault
 the folder holds. A folder that already held more than one vault (set up by
 builds before this record) syncs the one changed most recently, and a device
 on another moves to it on its next sync: notes it left unchanged take the
 folder's version, notes it changed are sent, and only a note changed on both
 sides asks you to pick. The other vault stays in the folder untouched.
 
-Inside the folder Zotly keeps one folder named `zotly` with the same change
-log S3 sync writes to a bucket. Notes are not readable files there; open
-them in Zotly. Edits made inside that folder from Drive itself would break
-sync, so leave it to Zotly.
+### What is in the folder
+
+```
+<the folder you picked>/
+  Inbox/plan.md       your own folders and notes, to read
+  assets/photo.png
+  .zotly/             Zotly's sync data: the change log, file bytes and snapshots
+```
+
+This is how Obsidian and git lay out a folder too: your files as they are, and
+one folder with a dot in front for the app.
+
+The notes there are a one-way copy. After a sync, edits, renames, moves and
+deletes in Zotly reach it within about a minute; the app's own settings
+(`.zennotes/`) are left out. Edits made in Drive don't come back into Zotly:
+
+- A copy you change in Drive is left as you made it, and Settings says so.
+  Delete it in Drive and Zotly puts its own version back within an hour.
+- A file of yours that was already in the folder is never changed, moved or
+  removed. If it has the same name as a note, Drive shows both.
+- What Zotly removes from the copy goes to Drive's trash for 30 days.
+
+The first copy of a large vault takes a while, because Google takes only a few
+new files a second: about half an hour for 4,000 files. It runs in the background while
+Zotly is open, sync goes on meanwhile, and it carries on where it stopped. A
+phone copies up to a hundred files a minute and leaves files over 20 MiB to a
+computer, so open Zotly on the Mac first.
+
+Leave `.zotly` to Zotly: changing files inside it breaks sync.
+
+### If the folder has a folder named `zotly`
+
+Builds before the readable copy kept the sync data in `zotly`. The first
+device with a newer build renames it to `.zotly`; nothing is copied or sent
+again. A small folder named `zotly` stays in its place, with none of your
+notes in it. It makes a device that still has an older build stop with
+"Update-Zotly-on-this-device" instead of starting a second vault; notes
+written there wait on that device and sync once it is updated. When every
+device has the new build, you can delete `zotly`.
 
 With S3 and Drive both on, the device runs one after the other, and each run
 carries the other's changes along. A note changed in both places since the

@@ -37,6 +37,12 @@ import {
   type S3PutOptions,
   type S3StoredObject
 } from './s3-object-store'
+import {
+  ensureGoogleDriveDataFolder,
+  findGoogleDriveDataFolder,
+  GOOGLE_DRIVE_DATA_FOLDER,
+  GOOGLE_DRIVE_DATA_FOLDER_KEY
+} from './google-drive-data-folder'
 
 const API = 'https://www.googleapis.com/drive/v3'
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3'
@@ -101,6 +107,13 @@ export interface GoogleDriveObjectStoreOptions {
   contentAddressed?: (key: string) => boolean
   /** Requests in flight at once. Defaults to 16. */
   maxConcurrent?: number
+  /**
+   * The key's first folder that stands for Zotly's own folder in the picked
+   * one, whatever that is called on Drive now (google-drive-data-folder.ts):
+   * `zotly` in every key, `.zotly` on Drive. Left out, folders are named
+   * exactly as in the key.
+   */
+  dataFolderKey?: string
 }
 
 const DEFAULT_MAX_CONCURRENT = 16
@@ -125,6 +138,12 @@ export interface GoogleDriveFile {
   createdTime: string
   /** Bytes, as Drive reports it (a string); absent for folders. */
   size?: string
+  /** Only when asked for ({@link GOOGLE_DRIVE_MARKED_FIELDS}). */
+  parents?: string[]
+  /** Custom properties any app can read; Zotly keeps its marks in them. */
+  properties?: Record<string, string>
+  sha256Checksum?: string
+  trashed?: boolean
 }
 
 export interface GoogleDriveFolderEntry {
@@ -133,6 +152,8 @@ export interface GoogleDriveFolderEntry {
 }
 
 const FILE_FIELDS = 'id,name,mimeType,createdTime,size'
+/** With where a file is, Zotly's marks on it and its bytes' hash. */
+export const GOOGLE_DRIVE_MARKED_FIELDS = `${FILE_FIELDS},parents,properties,sha256Checksum,trashed`
 
 /** A Drive query string literal: backslashes and quotes escaped. */
 export function googleDriveQueryLiteral(value: string): string {
@@ -140,7 +161,7 @@ export function googleDriveQueryLiteral(value: string): string {
 }
 
 /** Earliest created first, then by id: the same order on every device. */
-function byCreation(a: GoogleDriveFile, b: GoogleDriveFile): number {
+export function byCreation(a: GoogleDriveFile, b: GoogleDriveFile): number {
   if (a.createdTime !== b.createdTime) return a.createdTime < b.createdTime ? -1 : 1
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
 }
@@ -155,16 +176,19 @@ export class GoogleDriveClient {
   private readonly fetcher: typeof fetch
   private readonly sleep: (ms: number) => Promise<void>
   private readonly all: Gate
-  private readonly writes = new Gate(WRITES_START)
+  private readonly writes: Gate
+  private readonly writesMax: number
   private writeStreak = 0
 
   constructor(
     private readonly token: GoogleDriveTokenSource,
-    options: { fetchImplementation?: typeof fetch; sleep?: (ms: number) => Promise<void>; maxConcurrent?: number } = {}
+    options: { fetchImplementation?: typeof fetch; sleep?: (ms: number) => Promise<void>; maxConcurrent?: number; maxWrites?: number } = {}
   ) {
     this.fetcher = options.fetchImplementation ?? ((input, init) => fetch(input, init))
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
     this.all = new Gate(Math.max(1, options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT))
+    this.writesMax = Math.max(1, options.maxWrites ?? WRITES_MAX)
+    this.writes = new Gate(Math.min(WRITES_START, this.writesMax))
   }
 
   async request(url: string, init: RequestInit = {}, allowNotFound = false): Promise<Response | null> {
@@ -195,7 +219,7 @@ export class GoogleDriveClient {
 
   private wroteOk(): void {
     this.writeStreak += 1
-    if (this.writeStreak >= 20 && this.writes.limit < WRITES_MAX) {
+    if (this.writeStreak >= 20 && this.writes.limit < this.writesMax) {
       this.writeStreak = 0
       this.writes.limit += 1
       this.writes.release()
@@ -264,13 +288,13 @@ export class GoogleDriveClient {
   }
 
   /** Every file the query finds, across pages. */
-  async listAll(query: string, orderBy?: string): Promise<GoogleDriveFile[]> {
+  async listAll(query: string, orderBy?: string, fields = FILE_FIELDS): Promise<GoogleDriveFile[]> {
     const out: GoogleDriveFile[] = []
     let pageToken: string | undefined
     do {
       const params = new URLSearchParams({
         q: query,
-        fields: `nextPageToken,files(${FILE_FIELDS})`,
+        fields: `nextPageToken,files(${fields})`,
         pageSize: String(PAGE_SIZE),
         spaces: 'drive',
         supportsAllDrives: 'true',
@@ -285,8 +309,8 @@ export class GoogleDriveClient {
     return out
   }
 
-  async file(id: string): Promise<GoogleDriveFile | null> {
-    const params = new URLSearchParams({ fields: FILE_FIELDS, supportsAllDrives: 'true' })
+  async file(id: string, fields = FILE_FIELDS): Promise<GoogleDriveFile | null> {
+    const params = new URLSearchParams({ fields, supportsAllDrives: 'true' })
     const response = await this.request(`${API}/files/${encodeURIComponent(id)}?${params}`, {}, true)
     return response ? ((await response.json()) as GoogleDriveFile) : null
   }
@@ -324,21 +348,72 @@ export class GoogleDriveClient {
     }
   }
 
-  async createFolder(name: string, parent: string): Promise<GoogleDriveFile> {
-    const params = new URLSearchParams({ fields: FILE_FIELDS, supportsAllDrives: 'true' })
+  async createFolder(name: string, parent: string, properties?: Record<string, string>): Promise<GoogleDriveFile> {
+    const params = new URLSearchParams({ fields: properties ? GOOGLE_DRIVE_MARKED_FIELDS : FILE_FIELDS, supportsAllDrives: 'true' })
     return await this.json<GoogleDriveFile>(`${API}/files?${params}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json; charset=UTF-8' },
-      body: JSON.stringify({ name, mimeType: GOOGLE_DRIVE_FOLDER_MIME, parents: [parent] })
+      body: JSON.stringify({ name, mimeType: GOOGLE_DRIVE_FOLDER_MIME, parents: [parent], ...(properties ? { properties } : {}) })
     })
   }
 
-  async createFile(name: string, parent: string, body: Uint8Array, contentType: string): Promise<GoogleDriveFile> {
+  async createFile(
+    name: string,
+    parent: string,
+    body: Uint8Array,
+    contentType: string,
+    properties?: Record<string, string>
+  ): Promise<GoogleDriveFile> {
+    return await this.upload(
+      'POST',
+      '',
+      { name, parents: [parent], mimeType: contentType, ...(properties ? { properties } : {}) },
+      body,
+      contentType,
+      properties ? GOOGLE_DRIVE_MARKED_FIELDS : FILE_FIELDS
+    )
+  }
+
+  /** New bytes for a file, and with them any new metadata, in one request. */
+  async replaceFile(
+    id: string,
+    body: Uint8Array,
+    contentType: string,
+    metadata: { properties?: Record<string, string> } = {}
+  ): Promise<GoogleDriveFile> {
+    return await this.upload('PATCH', `/${encodeURIComponent(id)}`, metadata, body, contentType, GOOGLE_DRIVE_MARKED_FIELDS)
+  }
+
+  /** Rename, move, mark or trash a file or folder. Its id stays the same. */
+  async updateFile(
+    id: string,
+    metadata: { name?: string; properties?: Record<string, string>; trashed?: boolean },
+    move?: { from: string; to: string }
+  ): Promise<GoogleDriveFile> {
+    const params = new URLSearchParams({ fields: GOOGLE_DRIVE_MARKED_FIELDS, supportsAllDrives: 'true' })
+    if (move && move.from !== move.to) {
+      params.set('addParents', move.to)
+      params.set('removeParents', move.from)
+    }
+    return await this.json<GoogleDriveFile>(`${API}/files/${encodeURIComponent(id)}?${params}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+      body: JSON.stringify(metadata)
+    })
+  }
+
+  private async upload(
+    method: 'POST' | 'PATCH',
+    path: string,
+    metadata: object,
+    body: Uint8Array,
+    contentType: string,
+    fields: string
+  ): Promise<GoogleDriveFile> {
     const boundary = `zotly-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`
-    const metadata = JSON.stringify({ name, parents: [parent], mimeType: contentType })
     const encoder = new TextEncoder()
     const head = encoder.encode(
-      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
         `--${boundary}\r\nContent-Type: ${contentType}\r\n\r\n`
     )
     const tail = encoder.encode(`\r\n--${boundary}--\r\n`)
@@ -346,9 +421,9 @@ export class GoogleDriveClient {
     payload.set(head, 0)
     payload.set(body, head.byteLength)
     payload.set(tail, head.byteLength + body.byteLength)
-    const params = new URLSearchParams({ uploadType: 'multipart', fields: FILE_FIELDS, supportsAllDrives: 'true' })
-    return await this.json<GoogleDriveFile>(`${UPLOAD}/files?${params}`, {
-      method: 'POST',
+    const params = new URLSearchParams({ uploadType: 'multipart', fields, supportsAllDrives: 'true' })
+    return await this.json<GoogleDriveFile>(`${UPLOAD}/files${path}?${params}`, {
+      method,
       headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
       body: payload
     })
@@ -744,6 +819,13 @@ export function createGoogleDriveObjectStore(options: GoogleDriveObjectStoreOpti
       const name = at < 0 ? path : path.slice(at + 1)
       const parent = await folderId(parentPath, create)
       if (!parent) return null
+      if (path === options.dataFolderKey) {
+        const own = create
+          ? await ensureGoogleDriveDataFolder(client, parent)
+          : (await findGoogleDriveDataFolder(client, parent))?.id ?? null
+        if (own) folders.set(path, own)
+        return own
+      }
       let found = await childrenNamed(parent, name, true)
       if (!found.length) {
         if (!create) return null
@@ -914,7 +996,9 @@ export function createGoogleDriveObjectStore(options: GoogleDriveObjectStoreOpti
   }
 }
 
-/** The folders directly inside a Drive folder ('root' for My Drive), by name, for the folder picker. */
+/** The folders directly inside a Drive folder ('root' for My Drive), by name,
+ *  for the folder picker, without Zotly's own: a vault picked inside it would
+ *  mix its files with another's sync data. */
 export async function listGoogleDriveFolders(
   client: GoogleDriveClient,
   parentId: string
@@ -925,7 +1009,7 @@ export async function listGoogleDriveFolders(
     ),
     'name_natural'
   )
-  return files.map((file) => ({ id: file.id, name: file.name }))
+  return files.filter((file) => file.name !== GOOGLE_DRIVE_DATA_FOLDER).map((file) => ({ id: file.id, name: file.name }))
 }
 
 /** A folder's own name, or null when this account cannot see it. */
@@ -958,7 +1042,7 @@ async function lastChangeIn(client: GoogleDriveClient, vaultFolderId: string, fa
 }
 
 /**
- * The sync vaults already in a Drive folder (`<folder>/zotly/vaults/*`), by
+ * The sync vaults already in a Drive folder (`<folder>/.zotly/vaults/*`), by
  * their vault.json, for "join a vault already here". Folders with no
  * readable vault.json are left out.
  */
@@ -968,7 +1052,14 @@ export async function listGoogleDriveSyncVaults(
   prefix = 'zotly/'
 ): Promise<GoogleDriveSyncVaultEntry[]> {
   let parent = folderId
-  for (const part of `${prefix}vaults`.split('/').filter(Boolean)) {
+  const parts = `${prefix}vaults`.split('/').filter(Boolean)
+  if (parts[0] === GOOGLE_DRIVE_DATA_FOLDER_KEY) {
+    const own = await findGoogleDriveDataFolder(client, folderId)
+    if (!own) return []
+    parent = own.id
+    parts.shift()
+  }
+  for (const part of parts) {
     const found = await client.listAll(
       [`${googleDriveQueryLiteral(parent)} in parents`, `name = ${googleDriveQueryLiteral(part)}`, 'trashed = false', `mimeType = '${GOOGLE_DRIVE_FOLDER_MIME}'`].join(' and ')
     )

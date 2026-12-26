@@ -12,6 +12,7 @@ import {
   type S3SyncVaultFiles,
   type S3SyncVaultRef
 } from '@zennotes/shared-domain/s3-sync-host-service'
+import type { ReadableCopyOptions } from '@zennotes/shared-domain/readable-copy-runner'
 import { hasSyncFastPath, portableHost } from './host'
 import { createHostFetch } from './host-fetch'
 import { trackCloudSyncChanges } from './cloud-sync-refresh'
@@ -60,7 +61,17 @@ const SECRET_PREFIX = 's3-sync:'
 export interface MobileS3SyncOverrides {
   /** Tests pass an in-memory bucket. */
   createStore?(connection: S3SyncConnection): S3ObjectStore
+  /** null: no readable copy in this test. */
+  readableCopy?: ReadableCopyOptions | null
 }
+
+/**
+ * A phone's part in the readable copy (shared-domain readable-copy.ts): a
+ * hundred files a minute at most, so a first copy of a large vault neither
+ * warms the phone nor keeps a computer from taking it over, and nothing so
+ * large that it would crowd the web view's memory.
+ */
+export const MOBILE_READABLE_COPY: ReadableCopyOptions = { maxItems: 100, maxBytes: 20 * 1024 * 1024 }
 
 let overrides: MobileS3SyncOverrides = {}
 let service: S3SyncHostService | null = null
@@ -84,6 +95,7 @@ function hostService(): S3SyncHostService {
     fetchImplementation: createHostFetch(),
     withRun: (vault, run) => mobileSyncTargetLock.run(vault.key, run),
     contentReferences: true,
+    ...(overrides.readableCopy === null ? {} : { readableCopy: overrides.readableCopy ?? MOBILE_READABLE_COPY }),
     uploadSource: nativeUploadSource,
     ...(overrides.createStore ? { createStore: overrides.createStore } : {}),
     secrets: {

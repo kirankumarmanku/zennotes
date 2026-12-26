@@ -80,6 +80,46 @@ export interface S3SyncStatus {
    *  A run that has gone on for a long time shows it, rather than the
    *  last good sync's time alone. */
   syncingSince?: number | null
+  /** The readable copy of the vault's files kept beside the sync data. */
+  copy?: SyncCopyStatus | null
+}
+
+/** Files of one kind the readable copy leaves alone or could not do. */
+export interface SyncCopyProblem {
+  count: number
+  /** The first few, by name. */
+  paths: string[]
+}
+
+/**
+ * The readable copy: the vault's own folders and files, kept in the bucket or
+ * Drive folder for reading outside Zotly. It follows each sync on its own and
+ * never holds one up, so its state and its errors are apart from the sync's.
+ */
+export interface SyncCopyStatus {
+  /** `waiting`: not started, or another device is on it. */
+  state: 'waiting' | 'copying' | 'ready' | 'partial' | 'error' | 'unavailable'
+  /** Where it is, as in "the folder personal notes". */
+  location: string | null
+  done: number
+  total: number
+  files: number
+  /** When it last caught up with the vault (ms since the epoch). */
+  finishedAt: number | null
+  /** Why the last try failed, or why there is no copy. */
+  error: string | null
+  problems: {
+    /** Changed there by hand, so left as they are. */
+    edited: SyncCopyProblem
+    /** A file Zotly did not write has the name. */
+    taken: SyncCopyProblem
+    /** The name or the file was not accepted there. */
+    refused: SyncCopyProblem
+    /** Old files Zotly may not remove. */
+    undeletable: SyncCopyProblem
+    /** Left for a computer: too large for this phone. */
+    large: SyncCopyProblem
+  } | null
 }
 
 /** A running sync's file count: `receiving` from the bucket, `sending` to it,

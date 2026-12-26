@@ -14,6 +14,7 @@ import {
   GoogleDriveSyncHostService,
   type GoogleDriveSyncMeta
 } from '@zennotes/shared-domain/google-drive-sync-host-service'
+import type { ReadableCopyOptions } from '@zennotes/shared-domain/readable-copy-runner'
 import type { S3SyncSecrets, S3SyncSettingsFile, S3SyncVaultRef } from '@zennotes/shared-domain/s3-sync-host-service'
 import { createDesktopCloudSyncCoordinator, DesktopCloudSyncStateStore } from '@zennotes/cloud-node/cloud-sync-filesystem'
 import { resolveS3SyncUploadBytes } from '../s3-sync/service'
@@ -43,6 +44,8 @@ export interface GoogleDriveSyncServiceDependencies {
   withRun?(root: string, run: () => Promise<CloudSyncRunSummary>): Promise<CloudSyncRunSummary>
   fetchImplementation?: typeof fetch
   now?: () => number
+  /** On unless a test turns it off with null. */
+  readableCopy?: ReadableCopyOptions | null
 }
 
 const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000
@@ -73,6 +76,7 @@ export class GoogleDriveSyncService {
       unavailableReason: 'Google Drive sync needs a Google client id in this build of Zotly.',
       secrets: dependencies.secrets,
       words: { device: 'computer' },
+      ...(dependencies.readableCopy === null ? {} : { readableCopy: dependencies.readableCopy ?? {} }),
       resolveContent: resolveS3SyncUploadBytes,
       ...(dependencies.fetchImplementation ? { fetchImplementation: dependencies.fetchImplementation } : {}),
       ...(dependencies.now ? { now: dependencies.now } : {}),
@@ -192,6 +196,11 @@ export class GoogleDriveSyncService {
 
   resolveConflict(root: string, conflictId: unknown, choice: unknown): Promise<void> {
     return this.host.resolveConflict(ref(root), conflictId, choice)
+  }
+
+  /** For tests: resolves when the readable copy has nothing left to do now. */
+  copySettled(root: string): Promise<void> {
+    return this.host.copySettled(ref(root))
   }
 
   conflictPreview(root: string, conflictId: unknown): Promise<S3SyncConflictPreview> {

@@ -106,7 +106,11 @@ describe('S3SyncService', () => {
     await b.service.sync(b.root)
     await a.service.sync(a.root)
     expect(await readFile(path.join(a.root, 'Inbox', 'Plan.md'), 'utf8')).toBe('# Plan\n\nFrom B\n')
-    expect([...store.objects.keys()].every((key) => key.startsWith('zotly/vaults/notes/'))).toBe(true)
+    await Promise.all([a.service.copySettled(a.root), b.service.copySettled(b.root)])
+    expect([...store.objects.keys()].every((key) => key.startsWith('zotly/vaults/notes/') || key.startsWith('zotly/notes/notes/'))).toBe(true)
+    // The readable copy, made by one of the two.
+    expect(new TextDecoder().decode(store.objects.get('zotly/notes/notes/Inbox/Plan.md')?.body)).toContain('# Plan')
+    expect((await a.service.status(a.root)).copy).toMatchObject({ location: `${input.bucket}/zotly/notes/notes/` })
     expect([...store.objects.keys()].some((key) => key.includes('/imports/'))).toBe(false)
   })
 

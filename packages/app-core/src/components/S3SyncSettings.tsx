@@ -6,6 +6,7 @@ import type {
 } from '@zennotes/bridge-contract/s3-sync'
 import { Button } from './ui/Button'
 import { SyncConflictList } from './SyncConflictList'
+import { SyncCopyStatus } from './SyncCopyStatus'
 import { onS3AutoSyncRun, onS3AutoSyncStart } from '../lib/s3-auto-sync'
 
 /** Whether this host can sync a vault with S3 (the desktop app). */
@@ -176,7 +177,7 @@ export function S3SyncSettings({ localVaultName }: { localVaultName: string }): 
 
   // While a run is going, here or on its own, show how many files it has
   // moved so far: a large vault's first sync can take a while.
-  const syncing = busy !== null || status?.syncing === true
+  const syncing = busy !== null || status?.syncing === true || status?.copy?.state === 'copying'
   useEffect(() => {
     if (!syncing) return
     const timer = window.setInterval(() => {
@@ -235,7 +236,8 @@ export function S3SyncSettings({ localVaultName }: { localVaultName: string }): 
       <div className="text-xs leading-5 text-ink-500">
         Sync this vault with a bucket you own on Amazon S3, Cloudflare R2, MinIO or another S3-compatible store.
         Each {device === 'computer' ? 'computer' : 'device'} reads and writes the bucket directly. Use keys that can only read and write this bucket’s
-        folder: the S3 sync guide in the docs has a policy you can copy. The secret key stays in{' '}
+        folder: the S3 sync guide in the docs has a policy you can copy. Your folders and notes are also kept there
+        to read, under “notes” in that folder. The secret key stays in{' '}
         {status?.canStoreSecurely === false ? `nowhere safe on this ${device} yet` : `this ${device}’s secure storage`}.
       </div>
 
@@ -311,6 +313,8 @@ export function S3SyncSettings({ localVaultName }: { localVaultName: string }): 
         className={`text-xs leading-5 ${message?.tone === 'error' ? 'text-[color:rgb(var(--z-red))]' : 'text-ink-700'}`}>
         {s3SyncStatusLine({ busy, status, message: message?.text ?? null })}
       </div>
+
+      {status?.configured && <SyncCopyStatus copy={status.copy} target="bucket" />}
 
       {status && (
         <SyncConflictList

@@ -36,7 +36,7 @@ describe('background sync for the open vault', () => {
   it('finishes an S3 sync for a vault that syncs with S3, and waits for one that does not', async () => {
     const bucket = createMemoryS3ObjectStore()
     installTestHost({ shell: { deviceWord: 'iPhone' } })
-    configureMobileS3Sync({ createStore: () => bucket })
+    configureMobileS3Sync({ readableCopy: null, createStore: () => bucket })
     const files = new MemoryVaultFileSystem('phone/background')
     await openPortableVault('Notes', files)
 

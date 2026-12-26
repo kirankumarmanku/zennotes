@@ -5,6 +5,7 @@ import type {
 } from '@zennotes/bridge-contract/google-drive-sync'
 import { Button } from './ui/Button'
 import { SyncConflictList } from './SyncConflictList'
+import { SyncCopyStatus } from './SyncCopyStatus'
 import { onGoogleDriveAutoSyncRun, onGoogleDriveAutoSyncStart } from '../lib/google-drive-auto-sync'
 import { s3SyncProgressText, S3_SYNC_LONG_RUN_MS, S3_SYNC_PROGRESS_POLL_MS } from './S3SyncSettings'
 
@@ -59,8 +60,8 @@ export function googleDriveSyncStatusLine(input: {
 
 /**
  * Settings → Google Drive sync. The open vault syncs with a folder the person
- * picks in their Google Drive, alone or beside S3 sync. Inside the folder
- * Zotly keeps one folder, "zotly", with the same change log a bucket holds.
+ * picks in their Google Drive, alone or beside S3 sync. The folder gets the
+ * vault's own folders and notes to read, and ".zotly" with the sync data.
  */
 export function GoogleDriveSyncSettings({
   localVaultName
@@ -105,7 +106,7 @@ export function GoogleDriveSyncSettings({
   }, [refresh])
 
   // While a run goes or a phone waits for Google to send the person back.
-  const waiting = busy !== null || status?.syncing === true || status?.signInPending === true
+  const waiting = busy !== null || status?.syncing === true || status?.signInPending === true || status?.copy?.state === 'copying'
   useEffect(() => {
     if (!waiting) return
     const timer = window.setInterval(() => {
@@ -205,8 +206,9 @@ export function GoogleDriveSyncSettings({
     <div data-settings-search-id="google-drive-sync" aria-busy={busy !== null} className="space-y-4 px-5 py-4">
       <div className="text-xs leading-5 text-ink-500">
         Sync this vault with a folder in your Google Drive. It works on its own or beside S3 sync: with both on,
-        each sync carries the other’s changes along. Inside the folder you pick, Zotly keeps one folder named
-        “zotly” with its sync data. The Google sign-in stays in this {device}’s secure storage.
+        each sync carries the other’s changes along. The folder you pick gets your folders and notes to read, and
+        a folder named “.zotly” with Zotly’s sync data. Edit notes in Zotly: changes made in Drive don’t come
+        back. The Google sign-in stays in this {device}’s secure storage.
       </div>
 
       {!status?.signedIn && (
@@ -294,6 +296,8 @@ export function GoogleDriveSyncSettings({
         className={`text-xs leading-5 ${message?.tone === 'error' ? 'text-[color:rgb(var(--z-red))]' : 'text-ink-700'}`}>
         {googleDriveSyncStatusLine({ busy, status, message: message?.text ?? null })}
       </div>
+
+      {status?.configured && <SyncCopyStatus copy={status.copy} target="drive" />}
 
       {status && (
         <SyncConflictList

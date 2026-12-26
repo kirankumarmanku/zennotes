@@ -364,9 +364,27 @@ export async function listS3SyncVaults(store: S3ObjectStore, prefix = ''): Promi
   return vaults
 }
 
+/** A file as the vault's index names it. */
+export interface S3SyncIndexFile {
+  path: string
+  sha256: string
+  byteLength: number
+  mediaType: string
+}
+
 export type S3SyncRemote = CloudSyncRemote & {
   /** Drop what this remote has cached, as after a long sleep. */
   reset(): void
+  /**
+   * The vault's files as of the last change this remote has read, with no
+   * request: what the readable copy (readable-copy.ts) should hold.
+   * `changed` names every path a change after `after` touched, old names
+   * included, or is null when this remote no longer holds that part of the
+   * log. Null before the remote has read the vault.
+   */
+  index(vaultId: string, after: number): { sequence: number; files: S3SyncIndexFile[]; changed: string[] | null } | null
+  /** A file's bytes by hash, checked against it. */
+  blob(vaultId: string, sha256: string): Promise<Uint8Array>
 }
 
 export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
@@ -727,8 +745,47 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
     }
   }
 
+  /** The paths changes after `after` touched, from log entries already read. */
+  function changedSince(vaultId: string, state: S3SyncState, after: number): string[] | null {
+    if (after === state.sequence) return []
+    if (after > state.sequence || after < state.floor) return null
+    const paths = new Set<string>()
+    let next = after + 1
+    for (const key of logKeys.get(vaultId) ?? []) {
+      const record = records.get(key)
+      if (!record) return null
+      const last = record.first_sequence + record.changes.length - 1
+      if (last <= after) continue
+      if (record.first_sequence > next) return null
+      for (const change of record.changes) {
+        if (change.sequence <= after) continue
+        paths.add(change.path)
+        if (change.previous_path) paths.add(change.previous_path)
+      }
+      next = last + 1
+    }
+    return next > state.sequence ? [...paths] : null
+  }
+
   return {
     itemContentConcurrency: concurrency,
+
+    index(vaultId, after) {
+      const state = states.get(vaultId)
+      if (!state) return null
+      return {
+        sequence: state.sequence,
+        files: [...state.items.values()].map((item) => ({
+          path: item.path,
+          sha256: item.sha256,
+          byteLength: item.byte_length,
+          mediaType: item.media_type
+        })),
+        changed: changedSince(vaultId, state, after)
+      }
+    },
+
+    blob: readBlob,
 
     async negotiateContentReferences() {
       referencesActive = false
