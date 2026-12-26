@@ -277,6 +277,20 @@ describe('HomeView: Tasks leaves empty tasks out (#1026)', () => {
     expect(text).not.toContain('Fix the bike')
   })
 
+  it("names a meeting note's task by its meeting and lets that name give way to the task (Kiran, 2026-12-26)", () => {
+    const meetingPath = 'inbox/Meetings/2026-12-26 1000 Design review.md'
+    useStore.setState({
+      hideEmptyTasks: true,
+      vaultTasks: [{ ...task('m', 'Send the deck to Priya', isoOffset(0)), sourcePath: meetingPath, noteTitle: '2026-12-26 1000 Design review' }]
+    })
+    act(() => root.render(createElement(HomeView, { sidebarOpen: true, onShowSidebar: () => {} })))
+    const label = section().querySelector('[data-home-task-note]')!
+    expect(label.textContent).toBe('Design review')
+    // The task's text keeps most of the row; the note's name shrinks first.
+    expect(label.className).toContain('max-w-[40%]')
+    expect(label.className).not.toContain('shrink-0')
+  })
+
   it('leaves out a task with only a planned day', () => {
     useStore.setState({
       hideEmptyTasks: true,

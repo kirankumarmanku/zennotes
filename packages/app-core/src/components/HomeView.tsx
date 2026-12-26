@@ -15,6 +15,7 @@ import {
   comingUpDayLabel,
   daySummary,
   homeDatedTasks,
+  taskNoteLabel,
   homeTaskList,
   meetingsAhead,
   meetingsOnDay,
@@ -572,7 +573,12 @@ export function HomeView({
                         {comingUpDayLabel(taskDay(task, noteTitleForDate(todayDate)) ?? '', todayDate)}
                       </span>
                     )}
-                    <span className="shrink-0 truncate text-xs text-ink-400">{task.noteTitle}</span>
+                    <span
+                      className="min-w-0 max-w-[40%] shrink truncate text-xs text-ink-400"
+                      data-home-task-note
+                    >
+                      {taskNoteLabel(task.noteTitle)}
+                    </span>
                   </button>
                 </li>
               ))}

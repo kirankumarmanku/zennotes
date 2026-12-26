@@ -132,6 +132,15 @@ export function homeTaskList<T>(
   return { tasks, comingUp: tasks.length > 0 }
 }
 
+/** The note a Home task row names beside the task: a meeting note's meeting
+ *  ("Design review"), not its file name ("2026-12-26 1000 Design review"),
+ *  whose date and time Home already says by placing the task. On a phone the
+ *  full name took the row and cut the task itself to "Send the ..." (Kiran,
+ *  2026-12-26). A name that is only a date (a daily note) stays as it is. */
+export function taskNoteLabel(title: string): string {
+  return title.replace(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:?\d{2}\s+/u, '').trim() || title
+}
+
 /** The short day a coming-up task sits on, beside its note ("Thu, Dec 10"). */
 export function comingUpDayLabel(iso: string, now: Date): string {
   const [y, m, d] = iso.split('-').map(Number)

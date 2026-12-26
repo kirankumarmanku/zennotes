@@ -10,6 +10,7 @@ import {
   hasDueDate,
   homeDatedTasks,
   quickNoteDay,
+  taskNoteLabel,
   homeTaskList,
   meetingsAhead,
   meetingsOnDay,
@@ -265,5 +266,17 @@ describe('homeDatedTasks: meeting notes (Kiran, 2026-12-23)', () => {
       ['meeting-due', '2026-12-31', false],
       ['retro', '2026-12-18', true]
     ])
+  })
+})
+
+describe('taskNoteLabel: the note named beside a Home task (Kiran, 2026-12-26)', () => {
+  it("names a meeting note by its meeting, without the name's date and time", () => {
+    expect(taskNoteLabel('2026-12-26 1000 Design review')).toBe('Design review')
+    expect(taskNoteLabel('2026-12-26T10:00 Standup')).toBe('Standup')
+  })
+  it('leaves a daily note, a Quick Note and any other name as they are', () => {
+    expect(taskNoteLabel('2026-12-26')).toBe('2026-12-26')
+    expect(taskNoteLabel('Buy milk')).toBe('Buy milk')
+    expect(taskNoteLabel('2026-12-26 1000')).toBe('2026-12-26 1000')
   })
 })
