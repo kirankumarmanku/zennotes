@@ -8,6 +8,7 @@ import type {
   CloudSyncSettingsChoice,
   CloudSyncSettingsConflict,
 } from "@zennotes/bridge-contract/cloud-sync";
+import { isSyncTargetWindowSource } from "@zennotes/bridge-contract/cloud-sync";
 import type { RemoteMirrorStatus, VaultChangeEvent } from "@shared/ipc";
 import { create } from "zustand";
 import {
@@ -332,7 +333,13 @@ export function startCloudAutoSync(
       useCloudSyncStatusStore.setState({ syncWindowLocked: true });
       await Promise.all([...conflictDraftFlushers].map((flush) => flush()));
     },
-    finished(summary, error) {
+    finished(summary, error, source) {
+      // An S3 or Drive run used this handshake for its draft flush only: its
+      // conflicts and errors are its own, with their own notice and list.
+      if (isSyncTargetWindowSource(source)) {
+        useCloudSyncStatusStore.setState({ syncWindowLocked: false });
+        return;
+      }
       if (summary) applyCloudSyncSummary(summary);
       else if (error) {
         useCloudSyncStatusStore.setState({

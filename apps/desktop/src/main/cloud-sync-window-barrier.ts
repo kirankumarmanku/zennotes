@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type {
   CloudSyncRunSummary,
-  CloudSyncWindowEvent
+  CloudSyncWindowEvent,
+  CloudSyncWindowSource
 } from '@zennotes/bridge-contract/cloud-sync'
 import { describeCloudError, encodeCloudErrorMessage } from '@zennotes/shared-domain/cloud-error-copy'
 
@@ -59,7 +60,13 @@ export class CloudSyncWindowBarrier {
     else if (pending.waiting.size === 0) pending.resolve()
   }
 
-  async run(root: string, work: () => Promise<CloudSyncRunSummary>): Promise<CloudSyncRunSummary> {
+  /** `source` says whose run it is: Cloud's (left out) or S3's or Drive's,
+   *  whose result the windows keep out of Cloud's status. */
+  async run(
+    root: string,
+    work: () => Promise<CloudSyncRunSummary>,
+    source?: CloudSyncWindowSource
+  ): Promise<CloudSyncRunSummary> {
     const participants = this.options.participants(root)
     const requestId = randomUUID()
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -106,7 +113,7 @@ export class CloudSyncWindowBarrier {
       this.pending.delete(requestId)
       for (const participant of participants) {
         try {
-          participant.send({ phase: 'finished', requestId, summary, error })
+          participant.send({ phase: 'finished', requestId, summary, error, ...(source ? { source } : {}) })
         } catch {
           /* A closed window must not prevent releasing the others. */
         }

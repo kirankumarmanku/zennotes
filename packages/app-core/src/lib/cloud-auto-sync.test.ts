@@ -1228,6 +1228,34 @@ describe("the new conflict notification", () => {
     expect(toasts()).toHaveLength(0);
   });
 
+  it("keeps a Drive or S3 run's conflicts out of Cloud's notice and status, run after run on an unlinked vault", async () => {
+    vi.useFakeTimers();
+    const host = setup();
+    host.setLinked(false);
+    let handlers!: CloudSyncWindowHandlers;
+    const runtime = startCloudAutoSync({
+      ...host.bridge,
+      onCloudSyncWindow(next) { handlers = next; return () => {}; },
+    }, host.environment, { intervalMs: 60_000, onError: vi.fn() });
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      for (const source of ["google-drive", "s3", "google-drive", "s3"] as const) {
+        await handlers.prepare();
+        handlers.finished({ ...base, pending_conflicts: [trip, budget] }, null, source);
+        expect(toasts()).toHaveLength(0);
+        // Cloud's own controller looks at the unlinked vault in between.
+        await vi.advanceTimersByTimeAsync(60_000);
+      }
+      handlers.finished(null, "Google Drive answered with an error.", "google-drive");
+      expect(toasts()).toHaveLength(0);
+      const status = useCloudSyncStatusStore.getState();
+      expect(status.lastSummary?.pending_conflicts ?? []).toHaveLength(0);
+      expect(status.phase).not.toBe("attention");
+      expect(status.error).toBeNull();
+      expect(status.syncWindowLocked).toBe(false);
+    } finally { runtime.stop(); }
+  });
+
   it("counts several new conflicts in one notification, then names a later newcomer", async () => {
     await runWith(trip, budget);
     expect(toasts().map((toast) => toast.message)).toEqual([

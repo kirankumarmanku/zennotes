@@ -461,7 +461,7 @@ const api: ZenBridge = {
     const active = new Set<string>()
     const listener = (_event: Electron.IpcRendererEvent, event: CloudSyncWindowEvent): void => {
       if (event.phase === 'finished') {
-        if (active.delete(event.requestId)) handlers.finished(event.summary, event.error)
+        if (active.delete(event.requestId)) handlers.finished(event.summary, event.error, event.source)
         return
       }
       active.add(event.requestId)

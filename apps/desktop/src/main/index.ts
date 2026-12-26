@@ -4031,7 +4031,7 @@ function getS3SyncService(): S3SyncService {
         ? "This vault already syncs with ZenNotes Cloud. Unlink it there before syncing it with S3."
         : null,
     withWindowSync: (root, run) =>
-      syncTargetLock.run(path.resolve(root), () => cloudSyncWindowBarrier.run(root, run)),
+      syncTargetLock.run(path.resolve(root), () => cloudSyncWindowBarrier.run(root, run, "s3")),
   });
   return s3SyncService;
 }
@@ -4067,7 +4067,7 @@ function getGoogleDriveSyncService(): GoogleDriveSyncService {
         ? "This vault already syncs with ZenNotes Cloud. Unlink it there before syncing it with Google Drive."
         : null,
     withRun: (root, run) =>
-      syncTargetLock.run(path.resolve(root), () => cloudSyncWindowBarrier.run(root, run)),
+      syncTargetLock.run(path.resolve(root), () => cloudSyncWindowBarrier.run(root, run, "google-drive")),
   });
   return googleDriveSyncService;
 }

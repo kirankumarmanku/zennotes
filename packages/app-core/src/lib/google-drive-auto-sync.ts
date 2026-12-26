@@ -13,6 +13,8 @@ import {
   type CloudAutoSyncRuntime,
 } from "./cloud-auto-sync";
 import { S3_AUTO_SYNC_DEBOUNCE_MS, S3_AUTO_SYNC_INTERVAL_MS } from "./s3-auto-sync";
+import type { S3SyncConflictSummary } from "@zennotes/bridge-contract/s3-sync";
+import { announceSyncTargetConflicts } from "./sync-target-conflict-notice";
 
 /**
  * Automatic Google Drive sync for the open vault, on the same schedule as
@@ -34,7 +36,10 @@ export type GoogleDriveAutoSyncBridge = Partial<
 type Timings = Pick<
   CloudAutoSyncControllerOptions,
   "debounceMs" | "intervalMs" | "retryDelaysMs" | "onError"
->;
+> & {
+  /** What a run left waiting; by default the Drive conflict notice. */
+  onConflicts?: (conflicts: S3SyncConflictSummary[]) => void;
+};
 
 type RunListener = (result: GoogleDriveSyncRunResult | null, error: unknown) => void;
 const runListeners = new Set<RunListener>();
@@ -73,6 +78,15 @@ export function startGoogleDriveAutoSync(
   const syncNow = bridge.googleDriveSyncNow;
   if (!status || !syncNow) return { request: () => {}, stop: () => {} };
 
+  const announce = timings.onConflicts ?? ((conflicts) => announceSyncTargetConflicts("google-drive", conflicts));
+  // Once per conflict, under Drive's name (never Cloud's notice).
+  const noticeConflicts = async (count: number): Promise<void> => {
+    try {
+      announce(count > 0 ? (await status()).conflicts : []);
+    } catch {
+      // The notice must never fail a run.
+    }
+  };
   const controller = new CloudAutoSyncController({
     ready: async () => {
       const current = await status();
@@ -82,7 +96,9 @@ export function startGoogleDriveAutoSync(
       try {
         const running = syncNow();
         each(startListeners);
-        each(runListeners, await running, null);
+        const result = await running;
+        each(runListeners, result, null);
+        await noticeConflicts(result.conflicts);
       } catch (error) {
         each(runListeners, null, error);
         throw error;

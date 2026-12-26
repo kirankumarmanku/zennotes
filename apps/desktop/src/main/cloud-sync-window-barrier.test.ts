@@ -79,6 +79,17 @@ describe('CloudSyncWindowBarrier', () => {
     }
   })
 
+  it('says whose run finished, so an S3 or Drive result stays out of Cloud', async () => {
+    const first = windowParticipant(1)
+    const barrier = new CloudSyncWindowBarrier({ participants: () => [first] })
+    const result = barrier.run(root, async () => summary, 'google-drive')
+    await vi.advanceTimersByTimeAsync(0)
+    const id = requestId(first)
+    barrier.acknowledge(first.id, id, null)
+    await expect(result).resolves.toEqual(summary)
+    expect(first.events.at(-1)).toEqual({ phase: 'finished', requestId: id, summary, error: null, source: 'google-drive' })
+  })
+
   it('ignores unrelated senders, stale requests, and duplicate acknowledgements', async () => {
     const first = windowParticipant(1)
     const second = windowParticipant(2)

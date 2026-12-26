@@ -778,6 +778,14 @@ export interface CloudSyncRunSummary {
   /** Present on a read-only host: what changed there and was not sent. */
   local_only?: CloudSyncLocalOnlyChange[];
 }
+/**
+ * Which engine ran: Cloud and a home server's mirror (no source, as before),
+ * or S3 or Google Drive sync, which share the handshake for its draft flush
+ * but whose result is their own: it never lands in Cloud's status, banner,
+ * notice or review.
+ */
+export type CloudSyncWindowSource = 'cloud' | 's3' | 'google-drive'
+
 /** Desktop-wide sync handshake. Drafts must be durable before a run starts. */
 export type CloudSyncWindowEvent =
   | { phase: 'prepare'; requestId: string }
@@ -786,11 +794,17 @@ export type CloudSyncWindowEvent =
       requestId: string
       summary: CloudSyncRunSummary | null
       error: string | null
+      source?: CloudSyncWindowSource
     }
 
 export interface CloudSyncWindowHandlers {
   prepare(): Promise<void>
-  finished(summary: CloudSyncRunSummary | null, error: string | null): void
+  finished(summary: CloudSyncRunSummary | null, error: string | null, source?: CloudSyncWindowSource): void
+}
+
+/** True for a run that is S3's or Google Drive's, not Cloud's or a mirror's. */
+export function isSyncTargetWindowSource(source: CloudSyncWindowSource | undefined): boolean {
+  return source === 's3' || source === 'google-drive'
 }
 
 /** End-to-end encryption as the Settings page sees it for the signed-in account. */

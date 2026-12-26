@@ -1,6 +1,7 @@
 import type { ZenBridge } from "@zennotes/bridge-contract/bridge";
 import { getZenBridge } from "@zennotes/bridge-contract/bridge";
-import type { S3SyncRunResult } from "@zennotes/bridge-contract/s3-sync";
+import type { S3SyncConflictSummary, S3SyncRunResult } from "@zennotes/bridge-contract/s3-sync";
+import { announceSyncTargetConflicts } from "./sync-target-conflict-notice";
 import {
   CloudAutoSyncController,
   type CloudAutoSyncControllerOptions,
@@ -42,7 +43,10 @@ export type S3AutoSyncBridge = Partial<
 type Timings = Pick<
   CloudAutoSyncControllerOptions,
   "debounceMs" | "intervalMs" | "retryDelaysMs" | "onError"
->;
+> & {
+  /** What a run left waiting; by default the S3 conflict notice. */
+  onConflicts?: (conflicts: S3SyncConflictSummary[]) => void;
+};
 
 /** A save is followed by more while someone types; wait for a pause. */
 export const S3_AUTO_SYNC_DEBOUNCE_MS = 3_000;
@@ -101,6 +105,15 @@ export function startS3AutoSync(
   if (!status || !syncNow) return { request: () => {}, stop: () => {} };
 
   const reportError = timings.onError ?? logAutomaticS3SyncError;
+  const announceConflicts = timings.onConflicts ?? ((conflicts) => announceSyncTargetConflicts("s3", conflicts));
+  // Once per conflict, under S3's name (never Cloud's notice).
+  const noticeConflicts = async (count: number): Promise<void> => {
+    try {
+      announceConflicts(count > 0 ? (await status()).conflicts : []);
+    } catch {
+      // The notice must never fail a run.
+    }
+  };
   const controller = new CloudAutoSyncController({
     ready: async () => {
       const current = await status();
@@ -115,6 +128,7 @@ export function startS3AutoSync(
         announceStart();
         const result = await running;
         announce(result, null);
+        await noticeConflicts(result.conflicts);
       } catch (error) {
         announce(null, error);
         throw error;

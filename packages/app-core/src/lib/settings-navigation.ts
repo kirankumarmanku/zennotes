@@ -5,7 +5,8 @@
  *  notes from the phones' Calendar entry while daily notes are off, the
  *  Unsplash access key field from the cover picker's Unsplash tab (the
  *  keyboard lands in the field), and the Connectors page from Open
- *  Connectors Settings and `:connectors`. */
+ *  Connectors Settings and `:connectors`. S3 sync and Google Drive sync from
+ *  their conflict notice's Review. */
 export type SettingsNavigationTarget =
   | "cloud"
   | "keymaps"
@@ -14,7 +15,9 @@ export type SettingsNavigationTarget =
   | "cli"
   | "connectors"
   | "periodic-notes"
-  | "unsplash";
+  | "unsplash"
+  | "s3"
+  | "google-drive";
 
 let pendingSettingsTarget: SettingsNavigationTarget | null = null;
 

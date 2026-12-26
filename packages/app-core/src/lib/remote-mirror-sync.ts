@@ -1,4 +1,5 @@
 import type { ZenBridge } from "@zennotes/bridge-contract/bridge";
+import { isSyncTargetWindowSource } from "@zennotes/bridge-contract/cloud-sync";
 import { getZenBridge } from "@zennotes/bridge-contract/bridge";
 import type { RemoteMirrorStatus } from "@shared/ipc";
 import {
@@ -136,7 +137,8 @@ export function startRemoteMirrorAutoSync(
     async prepare() {
       await flushCloudConflictDrafts();
     },
-    finished(summary, error) {
+    finished(summary, error, source) {
+      if (isSyncTargetWindowSource(source)) return;
       applyCloudSyncWindowFinished(summary, error);
       void refreshCloudSettingsConflict(bridge);
       void refresh();
