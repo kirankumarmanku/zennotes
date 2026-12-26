@@ -40,6 +40,7 @@ import { nudgedDueDate } from '@shared/task-planning'
 import { chooseTaskRemind, chooseTaskRepeat } from '../lib/task-recurrence-pickers'
 import { isOverlayOrDialogOpen } from '../lib/overlay-open'
 import { TasksKeysButton, TasksViewOptions, tasksToolbarOwnsKey } from './TasksToolbar'
+import { taskNoteLabel } from '../lib/home-today'
 
 interface Props {
   tasks: VaultTask[]
@@ -1013,7 +1014,9 @@ function CalendarTaskRow({
           '(empty task)'
         )}
       </span>
-      <span className="shrink-0 truncate text-xs text-current/45">{task.noteTitle}</span>
+      <span className="min-w-0 max-w-[40%] shrink truncate text-xs text-current/45" data-calendar-task-note>
+        {taskNoteLabel(task.noteTitle)}
+      </span>
       <CloudTaskConflictIndicator path={task.sourcePath} />
       {/* The row is already under its day, so the plan is a mark alone and
           only a deadline on another day spells its date. */}

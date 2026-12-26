@@ -68,6 +68,7 @@ import {
   meetingTimeLabel,
   useCalendarMeetings,
 } from '../lib/calendar-meetings'
+import { taskNoteLabel } from '../lib/home-today'
 
 const FULL_DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const HOVER_DELAY_MS = 280
@@ -1013,7 +1014,9 @@ export function CalendarPanel({
           className="min-w-0 flex-1 truncate"
         />
         {task.sourcePath !== (dailyByDate.get(dayIso)?.path ?? '') && (
-          <span className="shrink-0 truncate text-2xs text-ink-400">{task.noteTitle}</span>
+          <span className="min-w-0 max-w-[40%] shrink truncate text-2xs text-ink-400" data-calendar-task-note>
+            {taskNoteLabel(task.noteTitle)}
+          </span>
         )}
         <span className="contents text-2xs text-ink-500">
           <TaskPlanBadge task={task} compact />

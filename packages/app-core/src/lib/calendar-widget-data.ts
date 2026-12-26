@@ -38,6 +38,7 @@ import {
   type NoteStats,
 } from './calendar-data'
 import { withoutEmptyTasks } from './empty-tasks'
+import { taskNoteLabel } from './home-today'
 
 /** A grid mark: the day's (or week's) note and how much is in it. */
 export interface CalendarWidgetMark {
@@ -127,7 +128,9 @@ function widgetTask(task: VaultTask, dailyPath: string | undefined): CalendarWid
   return {
     id: task.id,
     path: task.sourcePath,
-    noteTitle: task.noteTitle,
+    // A meeting note's name starts with its date and time; the widget names
+    // the meeting, so the task keeps the row (Kiran, 2026-12-26).
+    noteTitle: taskNoteLabel(task.noteTitle),
     content: task.content.trim() || 'Untitled task',
     inProgress: task.inProgress,
     priority: task.priority ?? null,

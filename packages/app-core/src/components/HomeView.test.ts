@@ -286,8 +286,13 @@ describe('HomeView: Tasks leaves empty tasks out (#1026)', () => {
     act(() => root.render(createElement(HomeView, { sidebarOpen: true, onShowSidebar: () => {} })))
     const label = section().querySelector('[data-home-task-note]')!
     expect(label.textContent).toBe('Design review')
-    // The task's text keeps most of the row; the note's name shrinks first.
-    expect(label.className).toContain('max-w-[40%]')
+    // The task has a line of its own and the meeting's name sits under it, so
+    // no name, however long, leaves the task without room (Kiran, 2026-12-26:
+    // "it is showing meeting name instead of task").
+    const line = section().querySelector('[data-home-task-line]')!
+    expect(line.textContent).toContain('Send the deck to Priya')
+    expect(line.contains(label)).toBe(false)
+    expect(label.parentElement).toBe(line.parentElement)
     expect(label.className).not.toContain('shrink-0')
   })
 

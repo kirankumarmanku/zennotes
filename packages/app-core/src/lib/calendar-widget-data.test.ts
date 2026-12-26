@@ -106,6 +106,17 @@ describe('getCalendarWidgetData', () => {
     expect(Object.keys(data.agenda)).not.toContain('2027-03-01')
   })
 
+  // Kiran, 2026-12-26: the widget named a meeting note's task by the note's
+  // full name, date and time first, and that name crowded out the task.
+  it("names a meeting note's task by its meeting, without the name's date and time", async () => {
+    files.set('inbox/Meetings/2026-10-27 1500 Quarterly planning review with the platform teams.md', '- [ ] Send the deck due:2026-10-27\n')
+    load()
+    const data = await getCalendarWidgetData(NOW)
+    expect(data.agenda['2026-10-27'].tasks.map((t) => [t.content, t.noteTitle])).toEqual([
+      ['Send the deck', 'Quarterly planning review with the platform teams'],
+    ])
+  })
+
   // #1119: the widget places a task where the Calendar sheet places it.
   it('lists a task on its planned day, and a missed plan under today', async () => {
     const today = dailyPath(NOW)

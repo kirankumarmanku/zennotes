@@ -561,22 +561,25 @@ export function HomeView({
                     type="button"
                     data-home-item
                     onClick={() => void openTaskAt(task)}
-                    className="flex min-w-0 flex-1 items-center gap-3 text-left focus:outline-none"
+                    className="flex min-w-0 flex-1 flex-col items-stretch text-left focus:outline-none"
                   >
-                    <InlineMarkdown
-                      text={task.content || task.rawText}
-                      interactiveLinks={false}
-                      className="min-w-0 flex-1 truncate text-sm text-ink-800"
-                    />
-                    {comingUp && (
-                      <span className="shrink-0 text-xs text-ink-500" data-home-task-day>
-                        {comingUpDayLabel(taskDay(task, noteTitleForDate(todayDate)) ?? '', todayDate)}
-                      </span>
-                    )}
-                    <span
-                      className="min-w-0 max-w-[40%] shrink truncate text-xs text-ink-400"
-                      data-home-task-note
-                    >
+                    {/* The task has its line to itself and the note's name sits
+                        under it, as the Tasks list draws a task: beside it, a
+                        long meeting name took a phone's row and left the task
+                        no room at all (Kiran, 2026-12-26). */}
+                    <span className="flex min-w-0 items-center gap-3" data-home-task-line>
+                      <InlineMarkdown
+                        text={task.content || task.rawText}
+                        interactiveLinks={false}
+                        className="min-w-0 flex-1 truncate text-sm text-ink-800"
+                      />
+                      {comingUp && (
+                        <span className="shrink-0 text-xs text-ink-500" data-home-task-day>
+                          {comingUpDayLabel(taskDay(task, noteTitleForDate(todayDate)) ?? '', todayDate)}
+                        </span>
+                      )}
+                    </span>
+                    <span className="min-w-0 truncate text-xs text-ink-400" data-home-task-note>
                       {taskNoteLabel(task.noteTitle)}
                     </span>
                   </button>
@@ -786,7 +789,7 @@ export function HomeView({
                       </span>
                       <span className="min-w-0 flex-1 truncate text-sm text-ink-800">{label}</span>
                       {location && (
-                        <span className="shrink-0 truncate text-xs text-ink-400">{location}</span>
+                        <span className="min-w-0 max-w-[40%] shrink truncate text-xs text-ink-400">{location}</span>
                       )}
                     </button>
                   </li>
