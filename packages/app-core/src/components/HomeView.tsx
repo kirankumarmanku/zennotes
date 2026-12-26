@@ -567,8 +567,8 @@ export function HomeView({
                         note's name sit under it, as the Tasks list draws a
                         task: beside it, a long meeting name, and on a narrow
                         phone with larger text even the day, left the task no
-                        room (Kiran, 2026-12-26). */}
-                    <span className="min-w-0 truncate text-sm text-ink-800" data-home-task-text>
+                        room (Kiran, 2026-12-26). A long task takes two lines. */}
+                    <span className="line-clamp-2 min-w-0 break-words text-sm text-ink-800" data-home-task-text>
                       <InlineMarkdown text={task.content || task.rawText} interactiveLinks={false} />
                     </span>
                     <span className="flex min-w-0 items-baseline gap-1.5 text-xs" data-home-task-meta>
