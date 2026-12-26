@@ -47,12 +47,33 @@ export const CLOUD_ANNOUNCEMENT = {
 
 export const WHATS_NEW: readonly WhatsNewEntry[] = [
   {
+    version: '2.102.1',
+    highlights: [
+      {
+        title: 'A roomier sidebar in Minimal',
+        body: 'The tools for your notes sit in two rows of icons at the top. Your vault’s name moved to the bottom, with its own room, so you can read it and switch vaults even in a narrow sidebar.'
+      },
+      {
+        title: 'Cloud is easier to read',
+        body: 'The cloud at the bottom of the Minimal sidebar is larger, and no longer says Set up when you are already signed in. If a vault isn’t in ZenNotes Cloud yet, click it to add the vault.'
+      }
+    ]
+  },
+  {
     version: '2.102.0',
     highlights: [
       {
         title: 'A minimal interface',
         body: 'Fewer bars and more room for your notes: one line for your tabs and tools, and everything else tucked away until you need it. It keeps your theme, and you can change it back here or in Settings → Appearance.',
         action: 'minimal-interface'
+      },
+      {
+        title: 'Databases that add up',
+        body: 'Format cells and columns, write formulas like =[@Budget]-[@Actual], and show a total under any column. Press = on a cell to start a formula, or use the tools above the table.'
+      },
+      {
+        title: 'Archive a whole folder',
+        body: 'Right-click a folder, or press m on it in Vim mode, and choose Move to Archive. Its notes, databases and files go together, and Unarchive puts them all back where they were.'
       }
     ]
   },

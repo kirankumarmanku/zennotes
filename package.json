@@ -1,7 +1,7 @@
 {
   "name": "zennotes-monorepo",
   "private": true,
-  "version": "2.101.0",
+  "version": "2.102.1",
   "description": "ZenNotes monorepo for desktop, web, and self-hosted server builds",
   "packageManager": "npm@10.9.2",
   "engines": {
@@ -22,7 +22,12 @@
     },
     "katex": "^0.19.1",
     "node-tikzjax": {
-      "parse5": "^8.1.1"
+      "parse5": "^8.1.1",
+      "svgo": {
+        "css-select": "^7.0.0",
+        "css-what": "^8.1.0",
+        "domutils": "^4.1.2"
+      }
     },
     "vite": "$vite"
   },

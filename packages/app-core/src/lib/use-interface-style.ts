@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react'
 import { useStore } from '../store'
 import {
   MAC_WINDOW_BUTTONS_WIDTH,
@@ -5,23 +6,24 @@ import {
   isPaneInTopCorner,
   minimalInterfaceOn,
   windowButtonsOverPage,
+  windowEdgeRingRadius,
   type InterfaceStyle
 } from './interface-style'
 import { activeReferencePath } from './pinned-reference'
 import { chromeCarriesWindowDrag } from './window-chrome'
 
 /** Asks for the platform only once minimal is chosen. */
-function isMinimal(s: { interfaceStyle: InterfaceStyle }): boolean {
+export function isMinimalInterface(s: { interfaceStyle: InterfaceStyle }): boolean {
   return s.interfaceStyle === 'minimal' && minimalInterfaceOn('minimal', window.zen.platformSync())
 }
 
 export function useMinimalInterface(): boolean {
-  return useStore(isMinimal)
+  return useStore(isMinimalInterface)
 }
 
 export function useWindowButtonsOverPage(): 'left' | 'right' | null {
   return useStore((s) => {
-    if (!isMinimal(s)) return null
+    if (!isMinimalInterface(s)) return null
     return windowButtonsOverPage({
       minimal: true,
       runtime: window.zen.getAppInfo().runtime,
@@ -36,10 +38,25 @@ export function useWindowButtonsOverPage(): 'left' | 'right' | null {
 export function useChromeCarriesWindowDrag(): boolean {
   return useStore((s) =>
     chromeCarriesWindowDrag(
-      s.showWindowTitleBar && !isMinimal(s),
+      s.showWindowTitleBar && !isMinimalInterface(s),
       window.zen.getAppInfo().runtime
     )
   )
+}
+
+/**
+ * The corners of a focus ring on a panel at the window's left edge, as the
+ * variables `.panel-focused` reads. Square for a panel that is not there.
+ */
+export function useWindowEdgeRing(atLeftEdge: boolean): CSSProperties | undefined {
+  const atTopEdge = useChromeCarriesWindowDrag()
+  if (!atLeftEdge) return undefined
+  const { top, bottom } = windowEdgeRingRadius({
+    runtime: window.zen.getAppInfo().runtime,
+    platform: window.zen.platformSync(),
+    atTopEdge
+  })
+  return { '--zn-ring-top': `${top}px`, '--zn-ring-bottom': `${bottom}px` } as CSSProperties
 }
 
 /**
