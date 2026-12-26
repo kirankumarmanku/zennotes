@@ -317,6 +317,23 @@ describe('HomeView: Tasks leaves empty tasks out (#1026)', () => {
     expect(refreshTasks).toHaveBeenCalledTimes(1)
   })
 
+  it("reads again the notes open in tabs when Home comes back, so a note written out of sight shows its new tasks (Kiran, 2026-12-26)", () => {
+    const meetingPath = 'inbox/Meetings/2026-12-26 1000 Design review.md'
+    const rescanTasksForPath = vi.fn(async () => {})
+    const refreshTasks = vi.fn(async () => {})
+    useStore.setState({
+      notes: [{ ...note('2026-12-26 1000 Design review', 1), path: meetingPath }],
+      vault: { root: '/vaults/zotly', name: 'Zotly' } as never,
+      paneLayout: { kind: 'leaf', id: 'p1', tabs: [meetingPath, 'zennotes://tasks'], pinnedTabs: [], activeTab: meetingPath } as never,
+      rescanTasksForPath,
+      refreshTasks
+    })
+    act(() => root.render(createElement(HomeView, { sidebarOpen: true, onShowSidebar: () => {} })))
+    expect(rescanTasksForPath).toHaveBeenCalledWith(meetingPath)
+    expect(rescanTasksForPath).toHaveBeenCalledTimes(1)
+    expect(refreshTasks).not.toHaveBeenCalled()
+  })
+
   it('leaves out the Recent heading while there is nothing recent', () => {
     useStore.setState({ notes: [] })
     act(() => root.render(createElement(HomeView, { sidebarOpen: true, onShowSidebar: vi.fn() })))

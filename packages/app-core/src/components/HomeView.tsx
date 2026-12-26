@@ -21,6 +21,7 @@ import {
   msUntilNextDay
 } from '../lib/home-today'
 import { withoutEmptyTasks } from '../lib/empty-tasks'
+import { allLeaves } from '../lib/pane-layout'
 import { focusEditorNormalMode } from '../lib/editor-focus'
 import { InlineMarkdown } from '../lib/inline-markdown'
 import { getSystemFolderLabel } from '../lib/system-folder-labels'
@@ -199,10 +200,25 @@ export function HomeView({
   // from the store once `vaultTasks` lands. It runs again when the vault
   // changes under an open Home (a vault opened or switched after Home came
   // up empties the list), so Home does not stay on an empty list.
+  //
+  // With the list loaded, Home reads again the notes open in tabs. The list
+  // follows saves only while a task view is on screen (or reminders keep it),
+  // so a meeting note written in a tab with Home out of sight came back to a
+  // Home without its new tasks (Kiran, 2026-12-26). One file each, and a file
+  // whose tasks are unchanged leaves the list as it is.
   useEffect(() => {
     if (!vaultRoot) return
     const state = useStore.getState()
-    if (state.vaultTasks.length === 0 && !state.tasksLoading) void refreshTasks()
+    if (state.vaultTasks.length === 0) {
+      if (!state.tasksLoading) void refreshTasks()
+      return
+    }
+    const open = new Set(allLeaves(state.paneLayout).flatMap((leaf) => leaf.tabs))
+    for (const path of open) {
+      if (path.endsWith('.md') && state.notes.some((note) => note.path === path)) {
+        void state.rescanTasksForPath(path)
+      }
+    }
     // Only the vault: re-running on every task change would loop.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vaultRoot])

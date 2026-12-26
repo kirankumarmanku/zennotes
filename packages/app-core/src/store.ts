@@ -2649,6 +2649,47 @@ async function taskNoteBody(path: string, buffered: string | undefined, what: st
   }
 }
 
+/** A task line with its checkbox state blanked, so a line matches itself
+ *  ticked or not. */
+function taskLineShape(line: string): string {
+  return line.replace(/\r$/, '').replace(TASK_LINE_RE, '$1 $3')
+}
+
+/**
+ * Where a listed task's line is in `body` now. A list (Home, Tasks, Kanban, the calendar) holds
+ * tasks from the last scan of the file, but an open note's buffer runs ahead
+ * of that scan while someone types: a line added above a task moves it down,
+ * and its old index then names another line. Ticking a task on Home while
+ * writing a meeting note ticked the line above it (Kiran, 2026-12-26). The
+ * same index wins while its line still reads the same, ticked or not; else
+ * the line reading as the task's, nearest its old place. With no such line
+ * (the task's own line was edited, or the caller built the task by hand) the
+ * index stands, as before. A file task's state is its frontmatter: no drift.
+ */
+export function taskIndexInBody(
+  body: string,
+  task: Pick<VaultTask, 'sourcePath' | 'noteTitle' | 'noteFolder' | 'taskIndex' | 'rawText' | 'kind'>
+): number {
+  if (task.kind === 'file') return task.taskIndex
+  const shape = taskLineShape(task.rawText)
+  const found = parseTasksFromBody(
+    body,
+    { path: task.sourcePath, title: task.noteTitle, folder: task.noteFolder },
+    { includeExcluded: true }
+  ).filter((t) => taskLineShape(t.rawText) === shape)
+  if (found.some((t) => t.taskIndex === task.taskIndex)) return task.taskIndex
+  let best = task.taskIndex
+  let distance = Infinity
+  for (const t of found) {
+    const d = Math.abs(t.taskIndex - task.taskIndex)
+    if (d < distance) {
+      best = t.taskIndex
+      distance = d
+    }
+  }
+  return best
+}
+
 /** Undefined when the task is not a recurring one to complete here (the
  *  caller toggles it as usual); otherwise whether the note was written. */
 async function completeRecurringTaskInNote(
@@ -2664,7 +2705,8 @@ async function completeRecurringTaskInNote(
     console.error('readNote (recurring task) failed', err)
     return undefined
   }
-  const done = recurringCompletionFor(task, body, skip)
+  const at = taskIndexInBody(body, task)
+  const done = recurringCompletionFor(at === task.taskIndex ? task : { ...task, taskIndex: at }, body, skip)
   if (!done) return undefined
   if (!(await writeTaskNoteBody(path, done.body))) return false
   replaceInlineTasksForNote(task, done.body)
@@ -8638,13 +8680,14 @@ export const useStore = create<Store>((set, get) => {
     // Prefer the live buffer for open notes so we don't stomp unsaved edits.
     const body = await taskNoteBody(path, openBuffer?.body, 'toggle')
     if (body === null) return false
+    const at = taskIndexInBody(body, task)
     // A file-task's completion lives in frontmatter (`status`/`completedDate`),
     // not a checkbox char.
     const nextChecked = !task.checked
     const nextBody =
       task.kind === 'file'
         ? setTaskFileStatus(body, nextChecked, toIsoDateLocal(new Date()))
-        : toggleTaskAtIndex(body, task.taskIndex, nextChecked)
+        : toggleTaskAtIndex(body, at, nextChecked)
     if (nextBody === body) return false
 
     if (openBuffer) {
@@ -8684,11 +8727,12 @@ export const useStore = create<Store>((set, get) => {
     const openBuffer = get().noteContents[path]
     const body = await taskNoteBody(path, openBuffer?.body, 'cancel')
     if (body === null) return false
+    const at = taskIndexInBody(body, task)
     const nextCancelled = !task.cancelled
     const nextBody =
       task.kind === 'file'
         ? setTaskFileCancelled(body, nextCancelled)
-        : setTaskCancelledAtIndex(body, task.taskIndex, nextCancelled)
+        : setTaskCancelledAtIndex(body, at, nextCancelled)
     if (nextBody === body) return false
 
     if (openBuffer) {
@@ -8720,11 +8764,12 @@ export const useStore = create<Store>((set, get) => {
     const openBuffer = get().noteContents[path]
     const body = await taskNoteBody(path, openBuffer?.body, 'start')
     if (body === null) return false
+    const at = taskIndexInBody(body, task)
     const nextInProgress = !task.inProgress
     const nextBody =
       task.kind === 'file'
         ? setTaskFileInProgress(body, nextInProgress)
-        : setTaskInProgressAtIndex(body, task.taskIndex, nextInProgress)
+        : setTaskInProgressAtIndex(body, at, nextInProgress)
     if (nextBody === body) return false
 
     if (openBuffer) {
@@ -8790,6 +8835,7 @@ export const useStore = create<Store>((set, get) => {
         }
 
         let nextBody = body
+        const at = taskIndexInBody(body, task)
         let recurring: RecurringCompletion | null = null
         if (task.kind === 'file') {
           // Whole-note task: every field lives in frontmatter, so apply the whole
@@ -8806,34 +8852,34 @@ export const useStore = create<Store>((set, get) => {
             switch (m.kind) {
               case 'set-checked':
                 if (m.checked) checkOff = true
-                else nextBody = setTaskCheckedAtIndex(nextBody, task.taskIndex, false)
+                else nextBody = setTaskCheckedAtIndex(nextBody, at, false)
                 break
               case 'set-waiting':
-                nextBody = setTaskWaitingAtIndex(nextBody, task.taskIndex, m.waiting)
+                nextBody = setTaskWaitingAtIndex(nextBody, at, m.waiting)
                 break
               case 'set-in-progress':
-                nextBody = setTaskInProgressAtIndex(nextBody, task.taskIndex, m.inProgress)
+                nextBody = setTaskInProgressAtIndex(nextBody, at, m.inProgress)
                 break
               case 'set-priority':
-                nextBody = setTaskPriorityAtIndex(nextBody, task.taskIndex, m.priority)
+                nextBody = setTaskPriorityAtIndex(nextBody, at, m.priority)
                 break
               case 'set-due':
-                nextBody = setTaskDueAtIndex(nextBody, task.taskIndex, m.due)
+                nextBody = setTaskDueAtIndex(nextBody, at, m.due)
                 break
               case 'set-field':
-                nextBody = setTaskFieldAtIndex(nextBody, task.taskIndex, m.key, m.value)
+                nextBody = setTaskFieldAtIndex(nextBody, at, m.key, m.value)
                 break
               case 'set-tag':
-                nextBody = setTaskTagAtIndex(nextBody, task.taskIndex, m.tag)
+                nextBody = setTaskTagAtIndex(nextBody, at, m.tag)
                 break
               case 'set-text':
-                nextBody = setTaskTextAtIndex(nextBody, task.taskIndex, m.text)
+                nextBody = setTaskTextAtIndex(nextBody, at, m.text)
                 break
             }
           }
           if (checkOff) {
-            recurring = recurringCompletionFor(task, nextBody)
-            nextBody = recurring?.body ?? setTaskCheckedAtIndex(nextBody, task.taskIndex, true)
+            recurring = recurringCompletionFor(at === task.taskIndex ? task : { ...task, taskIndex: at }, nextBody)
+            nextBody = recurring?.body ?? setTaskCheckedAtIndex(nextBody, at, true)
           }
         }
         if (nextBody === body) {
