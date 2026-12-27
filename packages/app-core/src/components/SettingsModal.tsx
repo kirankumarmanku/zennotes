@@ -4637,7 +4637,7 @@ export function SettingsModal(): JSX.Element {
             id: "google-drive" as const,
             title: "Google Drive sync",
             description:
-              "Sync this vault with a folder in your Google Drive, alone or beside S3.",
+              "Sync this vault with a folder in your Google Drive.",
             keywords: ["google", "drive", "gdrive", "folder", "sync", "backup"],
             searchItems: [
               {
@@ -4650,7 +4650,7 @@ export function SettingsModal(): JSX.Element {
             ],
             content: (
               <div {...settingsSearchTargetProps("google-drive-sync")}>
-                <GoogleDriveSyncSettingsWithS3Name localVaultName={vault?.name ?? "Notes"} />
+                <GoogleDriveSyncSettings localVaultName={vault?.name ?? "Notes"} />
               </div>
             ),
           },
@@ -11675,15 +11675,3 @@ function McpClientRow({
   );
 }
 
-/** Drive sync's settings, with S3 sync's vault name offered so both targets name the vault alike. */
-function GoogleDriveSyncSettingsWithS3Name({ localVaultName }: { localVaultName: string }): JSX.Element {
-  const [s3Name, setS3Name] = useState<string | null>(null);
-  useEffect(() => {
-    const get = window.zen?.s3SyncStatus;
-    if (!get) return;
-    void get()
-      .then((status) => setS3Name(status.configured ? status.vaultName : null))
-      .catch(() => undefined);
-  }, []);
-  return <GoogleDriveSyncSettings localVaultName={localVaultName} suggestedVaultName={s3Name} />;
-}

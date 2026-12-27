@@ -60,7 +60,8 @@ export function googleDriveSyncStatusLine(input: {
 
 /**
  * Settings → Google Drive sync. The open vault syncs with a folder the person
- * picks in their Google Drive, alone or beside S3 sync. The folder gets the
+ * picks in their Google Drive. (It can run beside S3 sync, but its words never
+ * say so: each sync's page speaks only of itself.) The folder gets the
  * vault's own folders and notes to read, and ".zotly" with the sync data.
  */
 export function GoogleDriveSyncSettings({
@@ -205,8 +206,7 @@ export function GoogleDriveSyncSettings({
   return (
     <div data-settings-search-id="google-drive-sync" aria-busy={busy !== null} className="space-y-4 px-5 py-4">
       <div className="text-xs leading-5 text-ink-500">
-        Sync this vault with a folder in your Google Drive. It works on its own or beside S3 sync: with both on,
-        each sync carries the other’s changes along. The folder you pick gets your folders and notes to read, and
+        Sync this vault with a folder in your Google Drive. The folder you pick gets your folders and notes to read, and
         a folder named “.zotly” with Zotly’s sync data. Edit notes in Zotly: changes made in Drive don’t come
         back. The Google sign-in stays in this {device}’s secure storage.
       </div>
@@ -288,7 +288,7 @@ export function GoogleDriveSyncSettings({
 
       {status?.configured && (
         <div className="text-xs leading-5 text-ink-500">
-          This vault syncs with Drive on its own, on the same schedule as S3 sync. Sync now runs one right away.
+          This vault syncs with Drive on its own, about once a minute and soon after you edit. Sync now runs one right away.
         </div>
       )}
 
