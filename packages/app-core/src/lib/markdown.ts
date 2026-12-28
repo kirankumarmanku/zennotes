@@ -3,6 +3,7 @@ import DOMPurify from 'dompurify'
 import { sectionDepthsFromHeadings, type SectionHeading } from './section-depth'
 import { MAX_SECTION_DEPTH } from './cm-section-indent'
 import { classifyApplicationLink } from '@shared/application-links'
+import { escapeTableMathPipes, remarkTableMathPipes } from '@shared/table-math-pipes'
 import { remarkSingleDashParagraph } from '@shared/single-dash-underline'
 import remarkParse from 'remark-parse'
 import remarkGfm from 'remark-gfm'
@@ -37,6 +38,7 @@ import {
 } from './markdown-settings'
 import { detectCodeLanguage } from './code-language-detect'
 import { numberLatexEquationEnvironments } from './latex-equation-numbering'
+import { matchUnlessAfter } from '@shared/match-unless-after'
 
 /**
  * Remark plugin: `[[target]]` and `[[target|label]]` → link nodes
@@ -985,7 +987,7 @@ function remarkSourceLines() {
  * on each side with no whitespace immediately inside either delimiter. The
  * anchored form is tested against the raw `$…$` source token.
  */
-const STRICT_INLINE_MATH_RE = /^\$(?!\s)(?:\\.|[^$\\])*(?<!\s)\$$/
+const STRICT_INLINE_MATH_RE = /^\$(?!\s)(?:(?:\\.|[^$\\])*(?:\\\S|[^\s$\\]))?\$$/
 
 /**
  * Mid-line `$$…$$` with non-empty content, the shape remark-math parses as an
@@ -1112,6 +1114,7 @@ function createProcessor(mathRenderer: 'katex' | 'typst') {
     .use(remarkGfm)
     .use(remarkMath)
     .use(remarkCurrencyGuard)
+    .use(remarkTableMathPipes)
 
   const withTypst =
     mathRenderer === 'typst'
@@ -1182,49 +1185,6 @@ function cacheRenderedMarkdown(src: string, html: string): void {
     if (!oldest) break
     markdownRenderCache.delete(oldest)
   }
-}
-
-/**
- * GFM splits table cells on every `|`, including pipes inside inline math, so
- * `| $P(A|B)$ |` is torn apart before remark-math ever sees it (#319). Escape a
- * raw `|` when it falls inside an inline `$...$` span on a table row: GFM then
- * treats it as a literal pipe and unescapes it back to `|` for the cell, so the
- * math renders. Currency like `| $5 | $10 |` is left alone, because the span
- * rule (no whitespace just inside the `$` delimiters) never matches it.
- */
-function escapeTableMathPipes(src: string): string {
-  if (!src.includes('|') || !src.includes('$')) return src
-  const lines = src.split('\n')
-  // A GFM delimiter row: only spaces, pipes, colons, dashes, with a pipe and a
-  // dash. The line above it (the header) must also look like a table row.
-  const delimiter = /^[\s|:-]*-[\s|:-]*$/
-  const isTableRow = new Array<boolean>(lines.length).fill(false)
-  for (let i = 1; i < lines.length; i++) {
-    if (lines[i].includes('|') && delimiter.test(lines[i]) && lines[i - 1].includes('|')) {
-      isTableRow[i - 1] = true
-      isTableRow[i] = true
-      for (
-        let j = i + 1;
-        j < lines.length && lines[j].trim() !== '' && lines[j].includes('|');
-        j++
-      ) {
-        isTableRow[j] = true
-      }
-    }
-  }
-  // Inline math: opening `$` not escaped and not followed by space; closing `$`
-  // not preceded by space. Mirrors remark-math so currency is not matched.
-  const mathSpan = /(?<!\\)\$(?!\s)((?:\\.|[^$\\])+?)(?<!\s)\$/g
-  let changed = false
-  const out = lines.map((line, i) => {
-    if (!isTableRow[i] || !line.includes('$') || !line.includes('|')) return line
-    return line.replace(mathSpan, (whole, inner: string) => {
-      if (!inner.includes('|')) return whole
-      changed = true
-      return `$${inner.replace(/(?<!\\)\|/g, '\\|')}$`
-    })
-  })
-  return changed ? out.join('\n') : src
 }
 
 /** The blockquote markers that open a line (`> `, `> > `) and what follows

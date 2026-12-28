@@ -10,12 +10,16 @@
  * keeps undo/redo, autosave, and multi-pane sync working for free.
  */
 
+import { escapeRowMathPipes, unescapeCell } from '@shared/table-math-pipes'
+
 export type ColumnAlign = 'none' | 'left' | 'center' | 'right'
 
 export interface MarkdownTable {
   /** Header cell text, one per column. */
   headers: string[]
-  /** Body rows; each row has exactly `headers.length` cells (padded). */
+  /** Body rows, padded to `headers.length` cells. A row written with more
+   *  keeps the rest at its end: the table has no column to show them in, as in
+   *  the reading view, but an edit must not delete them from the note. */
   rows: string[][]
   /** Per-column alignment, length === headers.length. */
   aligns: ColumnAlign[]
@@ -69,8 +73,13 @@ export function cellWidth(text: string): number {
 // ---------------------------------------------------------------------------
 
 /** Split one `| a | b |` row into trimmed, unescaped cell strings. Honors
- *  `\|` (escaped pipe) and `\\` so cells can contain literal pipes. */
+ *  `\|` (escaped pipe) and `\\` so cells can contain literal pipes, and keeps
+ *  math whole. */
 function splitRow(line: string): string[] {
+  return splitCells(escapeRowMathPipes(line))
+}
+
+function splitCells(line: string): string[] {
   let trimmed = line.trim()
   // Drop a single leading / trailing unescaped pipe (the common form).
   if (trimmed.startsWith('|')) trimmed = trimmed.slice(1)
@@ -106,13 +115,6 @@ function endsWithUnescapedPipe(text: string): boolean {
   return backslashes % 2 === 0
 }
 
-function unescapeCell(text: string): string {
-  // Symmetric with escapeCell: only `\|` is an escaped pipe. Backslashes are
-  // otherwise literal, so LaTeX like `\sum` and `\\` line breaks survive a
-  // parse/serialize round-trip instead of losing a backslash. (#319)
-  return text.replace(/\\\|/g, '|')
-}
-
 /** Escape a cell's text for the source row. Exported so the live-preview widget
  *  can render a cell through the real GFM parser using the same escaping the
  *  serializer will write to disk. */
@@ -146,8 +148,14 @@ export function parseTable(block: string): MarkdownTable | null {
   if (lines.length < 2) return null
   if (!isDelimiterRow(lines[1])) return null
 
-  const headers = splitRow(lines[0])
   const alignCells = splitRow(lines[1])
+  let headers = splitRow(lines[0])
+  if (headers.length !== alignCells.length) {
+    // The delimiter row says how many columns there are. When only a plain
+    // split agrees with it, the columns were drawn through the formula.
+    const plain = splitCells(lines[0])
+    if (plain.length === alignCells.length) headers = plain
+  }
   const colCount = headers.length
   if (colCount === 0) return null
 
@@ -164,8 +172,9 @@ export function parseTable(block: string): MarkdownTable | null {
 }
 
 function normalizeRow(cells: string[], colCount: number): string[] {
-  const out = cells.slice(0, colCount)
+  const out = [...cells]
   while (out.length < colCount) out.push('')
+  while (out.length > colCount && out[out.length - 1] === '') out.pop()
   return out
 }
 
@@ -223,7 +232,7 @@ export function serializeTable(table: MarkdownTable): string {
 
   const renderRow = (cells: string[]): string => {
     const padded = cells.map((cell, c) =>
-      padCell(escapeCell(cell ?? ''), widths[c], table.aligns[c] ?? 'none')
+      padCell(escapeCell(cell ?? ''), widths[c] ?? 0, table.aligns[c] ?? 'none')
     )
     return `| ${padded.join(' | ')} |`
   }
@@ -392,7 +401,8 @@ export function moveColumn(
   const next = clone(table)
   const moveItem = <T>(arr: T[]): void => {
     const [item] = arr.splice(from, 1)
-    const at = Math.max(0, Math.min(to, arr.length))
+    // Not `arr.length`: a row can hold cells past the last column.
+    const at = Math.max(0, Math.min(to, columnCount(table) - 1))
     arr.splice(at, 0, item)
   }
   moveItem(next.headers)

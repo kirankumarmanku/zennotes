@@ -7,6 +7,7 @@ import { Compartment, EditorState, type Extension } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Text } from '@codemirror/state'
+import { noteMarkdown } from './cm-markdown-language'
 import { listIndentWidth } from './cm-markdown-list-indent'
 import {
   renderInlineCell,
@@ -45,14 +46,18 @@ const TABLE_DOC = `Intro text.
 
 Outro text.`
 
-function mount(doc: string, extra: Extension[] = []): EditorView {
+function mount(
+  doc: string,
+  extra: Extension[] = [],
+  language: Extension = markdown({ base: markdownLanguage })
+): EditorView {
   const parent = document.createElement('div')
   document.body.append(parent)
   const view = new EditorView({
     parent,
     state: EditorState.create({
       doc,
-      extensions: [markdown({ base: markdownLanguage }), history(), tablePlugin, ...extra]
+      extensions: [language, history(), tablePlugin, ...extra]
     })
   })
   // Ensure the GFM table node is parsed. The field rebuilds whenever the syntax
@@ -319,6 +324,33 @@ describe('tablePlugin', () => {
     menuItem('Duplicate table').click()
     const table = '| Name | Age |\n| --- | --- |\n| Alice | 30 |\n| Bob | 25 |'
     expect(view.state.doc.toString()).toBe(`Intro text.\n\n${table}\n\n${table}\n\nOutro text.`)
+    view.destroy()
+  })
+
+  it('an edit keeps what the rest of the table holds: pipes in math, cells past the last column', () => {
+    const view = mount('| A | B |\n| --- | --- |\n| $P(A|B)$ | two |\n| x | y | more |')
+    const cells = [...view.dom.querySelectorAll<HTMLElement>('.cm-table-widget td [data-row], .cm-table-widget td[data-row]')]
+    expect(cells.map((cell) => cell.dataset.raw)).toEqual(['$P(A|B)$', 'two', 'x', 'y'])
+    cells[2].focus()
+    cells[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'D', bubbles: true, cancelable: true }))
+    cells[2].blur()
+    expect(view.state.doc.toString()).toBe(
+      '| A         | B   |\n| --------- | --- |\n| $P(A\\|B)$ | two |\n|           | y   | more |'
+    )
+    view.destroy()
+  })
+
+  it('draws a table whose header has a pipe in its math, and an edit keeps the header', () => {
+    const doc = '| $P(A|B)$ | Note |\n| --- | --- |\n| x | two |'
+    const view = mount(doc, [], noteMarkdown())
+    const cells = [...view.dom.querySelectorAll<HTMLElement>('.cm-table-widget [data-row]')]
+    expect(cells.map((cell) => cell.dataset.raw)).toEqual(['$P(A|B)$', 'Note', 'x', 'two'])
+    cells[2].focus()
+    cells[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'D', bubbles: true, cancelable: true }))
+    cells[2].blur()
+    expect(view.state.doc.toString()).toBe(
+      '| $P(A\\|B)$ | Note |\n| --------- | ---- |\n|           | two  |'
+    )
     view.destroy()
   })
 
@@ -1464,6 +1496,15 @@ describe('renderInlineCell', () => {
     expect(renderInlineCell('# H')).toBe('# H')
     expect(renderInlineCell('- x')).toBe('- x')
     expect(renderInlineCell('> q')).toBe('&gt; q')
+  })
+
+  it('draws a pipe in math as a plain bar, not the double bar of LaTeX', () => {
+    // KaTeX draws a plain bar as U+2223 and a double one as U+2225.
+    for (const formula of ['$P(A|B)$', '$$P(A|B)$$']) {
+      expect(renderInlineCell(formula)).toContain('\u2223')
+      expect(renderInlineCell(formula)).not.toContain('\u2225')
+    }
+    expect(renderInlineCell('$\\Vert x \\Vert$')).toContain('\u2225')
   })
 
   it('still renders inline markup', () => {

@@ -240,6 +240,10 @@ describe('renderMarkdown', () => {
     expect(html).not.toContain('data-embed-height')
   })
 
+  it('keeps <kbd> through the sanitizer, which the keycap style needs (#1199)', () => {
+    expect(renderMarkdown('Press <kbd>Cmd</kbd>+<kbd>K</kbd>')).toContain('<kbd>Cmd</kbd>+<kbd>K</kbd>')
+  })
+
   it('renders ==text== as <mark> (and survives the sanitizer)', () => {
     expect(renderMarkdown('==highlighted==')).toContain('<mark>highlighted</mark>')
     const two = renderMarkdown('==a== and ==b==')
@@ -307,10 +311,159 @@ describe('math with raw pipes inside tables (#319)', () => {
     expect(html).not.toContain('katex')
   })
 
+  it('splits currency cells written without spaces', () => {
+    const html = renderMarkdown('|Item|Price|\n|---|---|\n|$5|$10|\n')
+    expect(html).toMatch(/<td>\$5<\/td>\s*<td>\$10<\/td>/)
+    expect(html).not.toContain('katex')
+  })
+
+  it('keeps a pipe that follows a LaTeX line break', () => {
+    const html = cell('$\\begin{matrix}a\\\\|b|\\end{matrix}$')
+    expect(html).toContain('katex')
+    expect(html).not.toContain('katex-error')
+    expect(html).toMatch(/<td>x<\/td>/)
+  })
+
   it('does not touch math with a pipe OUTSIDE a table', () => {
     const html = renderMarkdown('Norm is $|x|$ inline.')
     expect(html).toContain('katex')
     expect(html).not.toContain('\\|')
+  })
+})
+
+describe('math with raw pipes in a table inside a container', () => {
+  it.each([
+    ['a blockquote', '> | A | B |\n> | --- | --- |\n> | $P(A|B)$ | two |'],
+    ['a callout', '> [!note] Odds\n> | A | B |\n> | --- | --- |\n> | $P(A|B)$ | two |'],
+    ['a nested quote', '> > | A | B |\n> > | --- | --- |\n> > | $P(A|B)$ | two |'],
+    ['a quote with no spaces', '>|A|B|\n>|---|---|\n>|$P(A|B)$|two|'],
+    ['a quote on a list bullet', '- > | A | B |\n  > | --- | --- |\n  > | $P(A|B)$ | two |'],
+    ['a quote deep in a list', '- a\n  - b\n\n    > | A | B |\n    > | --- | --- |\n    > | $P(A|B)$ | two |']
+  ])('%s keeps the formula and the cell after it', (_name, src) => {
+    const html = renderMarkdown(src)
+    expect(html).toContain('P(A|B)</math>')
+    expect(html).toMatch(/<td>two<\/td>/)
+  })
+
+  it('keeps a formula in a quoted header', () => {
+    const html = renderMarkdown('> | $P(A|B)$ | Note |\n> | --- | --- |\n> | x | y |')
+    expect(html).toMatch(/<th>Note<\/th>/)
+    expect(html).toContain('P(A|B)</math>')
+  })
+
+  it.each([
+    ['below a quoted table', '> | A | B |\n> | --- | --- |\n> | x | y |\nNorm $|x|$ here'],
+    ['quoted below a table', '| A | B |\n| --- | --- |\n| x | y |\n> Norm $|x|$ here'],
+    ['quoted deeper than the table', '> | A | B |\n> | --- | --- |\n> | x | y |\n> > Norm $|x|$ here']
+  ])('leaves math %s alone', (_name, src) => {
+    expect(renderMarkdown(src)).toContain('|x|</math>')
+  })
+})
+
+describe('a table with math shown as code', () => {
+  const TABLE = ['| A | B |', '| --- | --- |', '| $P(A|B)$ | two |']
+  const indented = (indent: string): string[] => TABLE.map((line) => indent + line)
+  const text = (src: string): string => {
+    const host = document.createElement('div')
+    host.innerHTML = renderMarkdown(src)
+    return host.querySelector('pre')?.textContent ?? ''
+  }
+
+  it.each([
+    ['a fence', ['```', ...TABLE, '```']],
+    ['a tilde fence', ['~~~md', ...TABLE, '~~~']],
+    ['a quoted fence', ['```', ...TABLE, '```'].map((line) => `> ${line}`)],
+    ['a fence on a list bullet', ['- ```', ...TABLE.map((line) => `  ${line}`), '  ```']],
+    ['a fence that shows another on a bullet', ['```', '- ```', ...TABLE, '```']],
+    ['an indented block', ['Text', '', ...indented('    ')]],
+    ['a block indented with a tab', ['Text', '', ...indented('\t')]],
+    ['an indented block in a callout', ['> [!note] Odds', '>', ...indented('>     ')]],
+    ['an indented block in a list item', ['- a', '', ...indented('      ')]],
+    ['an indented block after a list has ended', ['- a', '', 'Text', '', ...indented('    ')]],
+    ['an indented block that shows a quote', ['Text', '', ...indented('    > ')]]
+  ])('gets no backslashes in %s', (_name, lines) => {
+    expect(text(lines.join('\n'))).toContain('| $P(A|B)$ | two |')
+  })
+
+  it.each([
+    ['a fence', ['```', 'code', '```', '']],
+    ['a fence on a list bullet', ['- ```', '  code', '  ```', '']],
+    ['a quoted fence that ends with its quote', ['> ```', '> code', '']],
+    ['a line of inline code in three backticks', ['```code```', '']]
+  ])('and a real table after %s still renders', (_name, before) => {
+    const html = renderMarkdown([...before, ...TABLE].join('\n'))
+    expect(html).toContain('P(A|B)</math>')
+    expect(html).toMatch(/<td>two<\/td>/)
+  })
+
+  // Four spaces or more, and still a table: they are its container's.
+  it.each([
+    ['a nested list', ['- a', '  - b', '', ...indented('    ')]],
+    ['a list three deep', ['1. a', '   - b', '     - c', '', ...indented('       ')]],
+    ['a list item with a second paragraph', ['- a', '  - b', '', '    more', '', ...indented('    ')]],
+    ['a list item that runs on at the margin', ['- a', '  - b', 'more', '', ...indented('    ')]],
+    ['a nested list in a quote', ['> - a', '>   - b', '>', ...indented('>     ')]],
+    ['a callout in a nested list', ['- a', '  - b', '', '    > [!note] Odds', ...indented('    > ')]],
+    ['a list after a quote in it', ['- a', '  - b', '', '    > q', '', ...indented('    ')]],
+    ['a footnote', ['Text[^1]', '', '[^1]: Note', '', ...indented('    ')]]
+  ])('and a real table in %s still renders', (_name, lines) => {
+    const html = renderMarkdown(lines.join('\n'))
+    expect(html).toContain('P(A|B)</math>')
+    expect(html).toMatch(/<td>two<\/td>/)
+  })
+
+  it('leaves an indented table that continues a paragraph as text', () => {
+    const html = renderMarkdown(['Text', ...indented('    ')].join('\n'))
+    expect(html).not.toContain('<table')
+    expect(html).not.toContain('<pre')
+    expect(html).toContain('P(A|B)</math>')
+  })
+})
+
+describe('an escaped pipe in table math is a plain bar', () => {
+  afterEach(() => setMarkdownMathRenderer('katex'))
+
+  // KaTeX draws a plain bar as U+2223 and LaTeX's `\|` as U+2225.
+  const SINGLE = '\u2223'
+  const DOUBLE = '\u2225'
+  const cell = (formula: string): string =>
+    renderMarkdown(`| Formula | Note |\n| --- | --- |\n| ${formula} | two |\n`)
+
+  it.each([
+    ['a raw pipe', '$P(A|B)$'],
+    ['the escaped pipe the table editor saves', '$P(A\\|B)$'],
+    ['display math', '$$P(A|B)$$'],
+    ['escaped display math', '$$P(A\\|B)$$'],
+    ['math inside bold', '**$P(A\\|B)$**']
+  ])('%s', (_name, formula) => {
+    const html = cell(formula)
+    expect(html).toContain('katex')
+    expect(html).toContain(SINGLE)
+    expect(html).not.toContain(DOUBLE)
+    expect(html).toMatch(/<td>two<\/td>/)
+  })
+
+  it('does the same in a header cell', () => {
+    const html = renderMarkdown('| $P(A|B)$ | Note |\n| --- | --- |\n| one | two |\n')
+    expect(html).toContain(SINGLE)
+    expect(html).not.toContain(DOUBLE)
+  })
+
+  it('leaves \\Vert as the double bar in a cell', () => {
+    expect(cell('$\\Vert x \\Vert$')).toContain(DOUBLE)
+  })
+
+  it('leaves \\| as the double bar outside a table', () => {
+    expect(renderMarkdown('Norm $\\|x\\|$ inline.')).toContain(DOUBLE)
+    expect(renderMarkdown('$$\n\\|x\\|\n$$')).toContain(DOUBLE)
+  })
+
+  it('hands Typst the plain bar too', () => {
+    setMarkdownMathRenderer('typst')
+    expect(cell('$P(A|B)$')).toContain('data-typst-source="P(A|B)"')
+    expect(cell('$P(A\\|B)$')).toContain('data-typst-source="P(A|B)"')
+    expect(cell('$$P(A|B)$$')).toContain('data-typst-source="P(A|B)"')
+    expect(renderMarkdown('Norm $\\|x\\|$ inline.')).toContain('data-typst-source="\\|x\\|"')
   })
 })
 

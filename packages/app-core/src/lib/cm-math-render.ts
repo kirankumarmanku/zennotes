@@ -23,6 +23,8 @@ import katex from 'katex'
 import type { MathRenderer } from '@shared/app-config'
 import { peekTypstMathSvg, renderTypstMathToSvg } from './typst-math-render'
 import { calloutGroupFor } from './callout-types'
+import { unescapeCell } from '@shared/table-math-pipes'
+import { matchUnlessAfter } from '@shared/match-unless-after'
 import { numberLatexEquationEnvironments } from './latex-equation-numbering'
 
 /** Which typesetter the live-preview widgets use. Supplied by
@@ -46,10 +48,17 @@ const typstPreambleFacet = Facet.define<string, string>({
   combine: (values) => (values.length ? values[values.length - 1] : '')
 })
 
+/** The Typst definitions this editor's formulas compile against, for the ones
+ *  drawn outside this file: a table's cells. */
+export function typstPreambleOf(state: EditorState): string {
+  return state.facet(typstPreambleFacet)
+}
+
 // Inline `$…$`: a single dollar (not `$$`), opening not escaped or space-led,
 // closing not space-trailed. Mirrors remark-math so currency like `$5` is left
-// alone (see the inline-math handling in markdown.ts).
-const INLINE_MATH_RE = /(?<![\\$])\$(?!\s)(?!\$)((?:\\.|[^$\\])+?)(?<!\s)\$(?!\$)/g
+// alone (see the inline-math handling in markdown.ts). What stands before
+// the opening dollar is matchUnlessAfter's to check.
+const INLINE_MATH_RE = /\$(?!\s)(?!\$)((?:\\.|[^$\\])*(?:\\\S|[^\s$\\]))\$(?!\$)/g
 // Block `$$…$$`, shortest match, may span lines.
 const BLOCK_MATH_RE = /\$\$(?!\$)([\s\S]+?)\$\$/g
 /** Blockquote markers at the start of a line: `> `, `> > `, ` >`. */
@@ -237,6 +246,13 @@ function isInsideCode(state: EditorState, pos: number): boolean {
   }
 }
 
+function isInsideTable(state: EditorState, pos: number): boolean {
+  for (let node = syntaxTree(state).resolveInner(pos, 1); ; node = node.parent) {
+    if (node.name === 'Table') return true
+    if (!node.parent) return false
+  }
+}
+
 /** 1-based doc line range of one block `$$…$$` (fence lines included). */
 export interface MathBlockLineRange {
   fromLine: number
@@ -313,9 +329,7 @@ function buildMathRender(state: EditorState): MathRenderValue {
   for (let n = 1; n <= doc.lines; n++) {
     const line = doc.line(n)
     if (!line.text.includes('$')) continue
-    INLINE_MATH_RE.lastIndex = 0
-    let im: RegExpExecArray | null
-    while ((im = INLINE_MATH_RE.exec(line.text)) !== null) {
+    for (const im of matchUnlessAfter(line.text, INLINE_MATH_RE, /[\\$]/)) {
       const inner = im[1]
       if (!inner.trim()) continue
       const from = line.from + im.index
@@ -323,7 +337,10 @@ function buildMathRender(state: EditorState): MathRenderValue {
       if (insideBlock(from, to)) continue
       if (isInsideCode(state, from + 1)) continue
       if (selectionTouches(state, from, to)) continue
-      pending.push({ from, to, deco: Decoration.replace({ widget: new InlineMathWidget(inner, renderer, preamble) }) })
+      // With tables left as source (the table widget turned off), a row's `\|`
+      // is still a plain pipe, as it is in the reading view.
+      const latex = isInsideTable(state, from + 1) ? unescapeCell(inner) : inner
+      pending.push({ from, to, deco: Decoration.replace({ widget: new InlineMathWidget(latex, renderer, preamble) }) })
     }
   }
 
