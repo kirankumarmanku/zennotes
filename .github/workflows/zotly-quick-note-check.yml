@@ -42,7 +42,10 @@ jobs:
       - name: Check the Quick Note window
         timeout-minutes: 8
         run: |
-          ELECTRON=$(cd apps/desktop && node -p "require('electron')")
+          # Electron 42 no longer downloads its binary on install, and the
+          # first require prints a download line before the path.
+          (cd apps/desktop && npx --no-install install-electron)
+          ELECTRON=$(cd apps/desktop && node -p "require('electron')" | tail -n 1)
           # --use-mock-keychain: the dev app must not read or make items in
           # Kiran's login keychain.
           node tooling/scripts/quick-note-window-check/check.mjs "$RUNNER_TEMP/window-probe" "$ELECTRON" -- apps/desktop --use-mock-keychain || true

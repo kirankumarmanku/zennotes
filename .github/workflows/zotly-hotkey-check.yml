@@ -40,7 +40,12 @@ jobs:
       - name: Build the desktop app
         run: npx turbo run build --filter=@zennotes/desktop...
       - name: Find Electron
-        run: echo "ELECTRON=$(cd apps/desktop && node -p "require('electron')")" >> "$GITHUB_ENV"
+        # Electron 42 no longer downloads its binary on install, and the first
+        # require prints "Downloading Electron binary..." before the path, so
+        # fetch it first and keep only the path line.
+        run: |
+          (cd apps/desktop && npx --no-install install-electron)
+          echo "ELECTRON=$(cd apps/desktop && node -p "require('electron')" | tail -n 1)" >> "$GITHUB_ENV"
       - name: Which chords macOS lets an app bind
         run: '"$ELECTRON" tooling/scripts/hotkey-register-probe'
       - name: What Zotly gets when another app already holds Option+Space
