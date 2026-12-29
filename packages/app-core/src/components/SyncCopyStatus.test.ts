@@ -44,4 +44,18 @@ describe('the readable copy’s lines in Settings', () => {
     expect(undeletable).toContain('s3:DeleteObject on my-bucket/zotly/notes/personal-2/*')
     expect(edited).toContain('a.md')
   })
+
+  it('says which files in a Drive folder did not come in, and nothing about edits there', () => {
+    const notices = syncCopyNotices(
+      copy({
+        problems: { edited: { count: 1, paths: ['a.md'] }, taken: none, refused: none, undeletable: none, large: none },
+        incoming: { refused: { count: 1, paths: ['why?.md'] }, native: { count: 2, paths: ['Budget', 'Trip'] }, large: none }
+      }),
+      'drive'
+    )
+    expect(notices).toHaveLength(2)
+    expect(notices[0]).toContain('why?.md')
+    expect(notices[1]).toBe('2 files made with Google Docs, Sheets or the like stay in Google Drive only: Budget, Trip.')
+    expect(notices.join(' ')).not.toMatch(/a\.md|S3|bucket/)
+  })
 })

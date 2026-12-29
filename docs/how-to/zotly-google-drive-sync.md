@@ -72,7 +72,7 @@ sides asks you to pick. The other vault stays in the folder untouched.
 
 ```
 <the folder you picked>/
-  Inbox/plan.md       your own folders and notes, to read
+  Inbox/plan.md       your own folders and notes
   assets/photo.png
   .zotly/             Zotly's sync data: the change log, file bytes and snapshots
 ```
@@ -80,15 +80,40 @@ sides asks you to pick. The other vault stays in the folder untouched.
 This is how Obsidian and git lay out a folder too: your files as they are, and
 one folder with a dot in front for the app.
 
-The notes there are a one-way copy. After a sync, edits, renames, moves and
-deletes in Zotly reach it within about a minute; the app's own settings
-(`.zennotes/`) are left out. Edits made in Drive don't come back into Zotly:
+After a sync, edits, renames, moves and deletes in Zotly reach the folder
+within about a minute; the app's own settings (`.zennotes/`) are left out.
 
-- A copy you change in Drive is left as you made it, and Settings says so.
-  Delete it in Drive and Zotly puts its own version back within an hour.
-- A file of yours that was already in the folder is never changed, moved or
-  removed. If it has the same name as a note, Drive shows both.
-- What Zotly removes from the copy goes to Drive's trash for 30 days.
+### Adding and editing files in Drive
+
+Files you add or edit in the folder come into Zotly, and from there to every
+device. A device with Zotly open looks for changes in the folder about once a
+minute and takes them in on its next sync, so allow up to three minutes.
+
+- **Edit a file:** its note takes the new text. If the note also changed in
+  Zotly since the file was written, neither side is touched: it shows up under
+  "Notes changed in two places", with both versions to compare.
+- **Add a file:** it becomes a note or an attachment, in the same folder. New
+  folders come along, and so do files that were in the folder before you
+  connected it. From then on the file follows its note: rename or delete the
+  note in Zotly and the file is renamed, or goes to Drive's trash.
+- **Rename or move a file or folder:** its notes move the same way. Links to
+  them in other notes are not rewritten. A copy you make in Drive becomes a
+  new note.
+- **Delete a file:** the note stays, and Zotly puts the file back within a
+  day. Delete notes in Zotly.
+- **Edit a file whose note was deleted or renamed in Zotly at the same time:**
+  your edit comes in as a note under the file's name.
+
+What stays in Drive only, named in Settings where it matters: Google Docs,
+Sheets and Slides (they have no file to bring in), names with
+`: * ? " < > |` or a slash, files this Google account may not change, files
+over 100 MB (over 20 MiB on a phone, which leaves them to a computer), and
+system leftovers such as `.DS_Store`. A folder inside that is another vault's
+own Drive folder is left alone.
+
+What Zotly removes from the folder goes to Drive's trash for 30 days, and
+Drive keeps earlier versions of a file Zotly rewrites (File information →
+Version history).
 
 The first copy of a large vault takes a while, because Google takes only a few
 new files a second: about half an hour for 4,000 files. It runs in the background while

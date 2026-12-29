@@ -14,6 +14,8 @@ interface FakeFile {
   body: Uint8Array
   trashed: boolean
   properties: Record<string, string>
+  modifiedTime?: string
+  canEdit?: boolean
 }
 
 /**
@@ -37,12 +39,39 @@ export function createFakeDrive(options: { rootId?: string; ranges?: boolean } =
   const flagged = new Set<string>()
   /** Ids of files this account may not change. */
   const locked = new Set<string>()
+  /** Files whose checksum Drive has not worked out yet. */
+  const unhashed = new Set<string>()
+  /** Drive's change list: file ids in the order they last changed. What a
+   *  test changes in `files` itself is noticed when the list is next read. */
+  const changed: string[] = []
+  const last = new Map<string, string>()
+  const print = (file: FakeFile) => JSON.stringify([file.name, file.parents, file.trashed, file.properties, file.modifiedTime, [...file.body]])
+  function noticeChanges(): void {
+    for (const [id, file] of files) {
+      const now = print(file)
+      if (last.get(id) !== now) {
+        last.set(id, now)
+        changed.push(id)
+      }
+    }
+    for (const id of [...last.keys()]) {
+      if (files.has(id)) continue
+      last.delete(id)
+      changed.push(id)
+    }
+  }
+  /** Change-list places Drive no longer knows. */
+  let forgotten = 0
 
   function matches(file: FakeFile, query: string): boolean {
     // `properties has { key='k' and value='v' }` holds an "and" of its own.
-    for (const clause of query.split(/ and (?!value=)/)) {
+    for (const clause of query.split(/ and (?!value=)(?![^(]*\))/)) {
       let m: RegExpMatchArray | null
-      if ((m = clause.match(/^'(.+)' in parents$/))) {
+      if (/^\(.* or .*\)$|^\('[^']+' in parents\)$/.test(clause)) {
+        if (!clause.slice(1, -1).split(' or ').some((one) => matches(file, one))) return false
+      } else if (clause === 'trashed = true') {
+        if (!file.trashed) return false
+      } else if ((m = clause.match(/^'(.+)' in parents$/))) {
         if (!file.parents.includes(m[1])) return false
       } else if ((m = clause.match(/^name = '(.+)'$/))) {
         // Drive compares names without case.
@@ -69,7 +98,9 @@ export function createFakeDrive(options: { rootId?: string; ranges?: boolean } =
           parents: file.parents,
           properties: file.properties,
           trashed: file.trashed,
-          ...(file.mimeType === GOOGLE_DRIVE_FOLDER_MIME ? {} : { sha256Checksum: await sha256Hex(file.body) })
+          ...(file.mimeType === GOOGLE_DRIVE_FOLDER_MIME ? {} : unhashed.has(file.id) ? {} : { sha256Checksum: await sha256Hex(file.body) }),
+          ...(file.modifiedTime ? { modifiedTime: file.modifiedTime } : {}),
+          ...(file.canEdit === undefined ? {} : { capabilities: { canEdit: file.canEdit } })
         }
       : {}
     return { ...marked, id: file.id, name: file.name, mimeType: file.mimeType, createdTime: file.createdTime, ...(file.mimeType === GOOGLE_DRIVE_FOLDER_MIME ? {} : { size: String(file.body.byteLength) }) }
@@ -120,6 +151,32 @@ export function createFakeDrive(options: { rootId?: string; ranges?: boolean } =
       let found = [...files.values()].filter((file) => matches(file, q))
       if (url.searchParams.get('orderBy')?.startsWith('name')) found = found.sort((a, b) => (a.name < b.name ? -1 : 1))
       return new Response(JSON.stringify({ files: await Promise.all(found.map((file) => meta(file, url.searchParams.get('fields') ?? ''))) }), { status: 200 })
+    }
+    if (url.pathname === '/drive/v3/changes/startPageToken') {
+      noticeChanges()
+      return new Response(JSON.stringify({ startPageToken: String(changed.length + 1) }), { status: 200 })
+    }
+    if (url.pathname === '/drive/v3/changes') {
+      noticeChanges()
+      const from = Number(url.searchParams.get('pageToken'))
+      if (from <= forgotten) return new Response(JSON.stringify({ error: { message: 'Invalid page token', errors: [{ reason: 'invalid' }] } }), { status: 400 })
+      const ids = [...new Set(changed.slice(from - 1))]
+      // Fifty a page, to have pages.
+      const at = Number(url.searchParams.get('pageToken')!.split('.')[1] ?? 0)
+      const page = ids.slice(at * 50, (at + 1) * 50)
+      const more = ids.length > (at + 1) * 50
+      const changes = await Promise.all(
+        page.map(async (id) => {
+          const file = files.get(id)
+          return file
+            ? { changeType: 'file', removed: false, fileId: id, file: await meta(file, url.searchParams.get('fields') ?? '') }
+            : { changeType: 'file', removed: true, fileId: id }
+        })
+      )
+      return new Response(
+        JSON.stringify({ changes, ...(more ? { nextPageToken: `${from}.${at + 1}` } : { newStartPageToken: String(changed.length + 1) }) }),
+        { status: 200 }
+      )
     }
     if (url.pathname === '/drive/v3/files' && method === 'POST') {
       const body = JSON.parse(String(init!.body)) as { name: string; mimeType: string; parents: string[]; properties?: Record<string, string> }
@@ -207,6 +264,13 @@ export function createFakeDrive(options: { rootId?: string; ranges?: boolean } =
     revoked,
     flagged,
     locked,
+    unhashed,
+    /** Drive no longer knows places in its change list handed out so far. */
+    forgetChanges() {
+      noticeChanges()
+      forgotten = changed.length + 1
+      changed.push('nothing')
+    },
     fetchImplementation,
     hold() {
       let release!: () => void

@@ -2,8 +2,9 @@
  * The readable copy: the vault's own folders and files (`Inbox/plan.md`,
  * `assets/photo.png`), kept beside the sync data in the person's Google Drive
  * folder or S3 bucket, so their notes can be read and backed up without
- * Zotly. Sync data stays what devices sync through; the copy goes one way.
- * Nothing written into the copy by hand comes back into a vault.
+ * Zotly. Sync data stays what devices sync through. In a bucket the copy goes
+ * one way; in a Drive folder what people add or edit by hand comes back into
+ * the vault first (readable-copy-incoming.ts), in the same pass.
  *
  * What the copy should hold is read from the sync log's index, never from a
  * device's disk, so every device would make the same copy and any of them can
@@ -29,6 +30,7 @@
 import { normalizeCloudSyncPath } from './cloud-sync'
 import { sha256Hex } from './s3-object-store'
 import type { S3SyncIndexFile } from './s3-sync-remote'
+import type { IncomingState, IncomingUpdate, IncomingVault, ReadableCopyIncoming } from './readable-copy-incoming'
 
 const RECORD_FORMAT = 1
 /** Another device takes over this long after the last sign of life. */
@@ -41,6 +43,8 @@ const FULL_CHECK_MS = 24 * 60 * 60_000
 const OWED_RETRY_MS = 60 * 60_000
 /** More unfinished paths than this and the next pass looks at everything. */
 const MAX_OWED = 2_000
+/** For `index` when only the files matter, not what changed. */
+const EVERYTHING = Number.MAX_SAFE_INTEGER
 /** Paths named in Settings, per reason. */
 const MAX_NAMED = 5
 
@@ -66,6 +70,8 @@ export interface ReadableCopyStore {
   readonly concurrency: number
   /** Whether `entries(paths)` answers for everything in the copy anyway. */
   readonly listsEverything: boolean
+  /** For a store whose files, added or edited by hand, come into the vault. */
+  readonly incoming?: ReadableCopyIncoming
   /** Every marked file, or at least those at `paths`. More than one entry
    *  for a key means two devices wrote it at once; the first one counts. */
   entries(paths: ReadonlySet<string> | null, wanted: ReadonlyMap<string, S3SyncIndexFile>): Promise<ReadableCopyEntry[]>
@@ -164,6 +170,12 @@ export interface ReadableCopyInput {
   /** S3SyncRemote.index for this vault. */
   index(after: number): { sequence: number; files: S3SyncIndexFile[]; changed: string[] | null } | null
   read(sha256: string): Promise<Uint8Array>
+  /** With a store that has `incoming`: this device's place in what people
+   *  changed there, and the way into the vault's log. */
+  incoming?: Pick<IncomingVault, 'append' | 'refresh'> & {
+    load(): Promise<IncomingState | null>
+    save(update: IncomingUpdate): Promise<void>
+  }
   /** Resolves when no sync runs. */
   whileIdle?(): Promise<void>
   signal?: AbortSignal
@@ -181,6 +193,8 @@ export interface ReadableCopyOutcome {
   record: ReadableCopyRecord | null
   written: number
   removed: number
+  /** Files people added or edited there that went into the vault. */
+  brought?: number
 }
 
 /** The mark's name for a path: short enough for a Drive file property. */
@@ -275,7 +289,27 @@ export async function updateReadableCopy(input: ReadableCopyInput): Promise<Read
     if (input.signal?.aborted) throw new ReadableCopyStoppedError()
   }
   stop()
-  if (memory.record && !workFrom(memory.record, input, now())) {
+
+  // --- What people changed there -------------------------------------------
+  const incoming = store.incoming && input.incoming && input.index(EVERYTHING) ? input.incoming : null
+  const look = incoming
+    ? await store.incoming!.look({
+        state: await incoming.load(),
+        vault: {
+          files: () => input.index(EVERYTHING)?.files ?? [],
+          refresh: () => incoming.refresh(),
+          append: (body, bytes) => incoming.append(body, bytes),
+          read: (sha256) => input.read(sha256)
+        },
+        now,
+        ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {})
+      })
+    : null
+  stop()
+  if (look) await incoming!.save(look.update)
+  const toBring = look?.work ?? 0
+
+  if (!toBring && memory.record && !workFrom(memory.record, input, now())) {
     return { state: 'nothing', record: memory.record, written: 0, removed: 0 }
   }
 
@@ -283,8 +317,8 @@ export async function updateReadableCopy(input: ReadableCopyInput): Promise<Read
   stop()
   const record = parseReadableCopyRecord(found?.value ?? null)
   memory.record = record
-  const work = workFrom(record, input, now())
-  if (!work) return { state: 'nothing', record, written: 0, removed: 0 }
+  let work = workFrom(record, input, now())
+  if (!work && !toBring) return { state: 'nothing', record, written: 0, removed: 0 }
   if (record?.lease && record.lease.holder !== input.holder && record.lease.until > now()) {
     return { state: 'busy', record, written: 0, removed: 0 }
   }
@@ -338,7 +372,30 @@ export async function updateReadableCopy(input: ReadableCopyInput): Promise<Read
 
   let written = 0
   let removed = 0
+  let brought = 0
+  let leftToBring = 0
   try {
+    if (toBring) {
+      const outcome = await look!.act({
+        ready,
+        limit: input.maxItems ?? Infinity,
+        ...(input.onProgress ? { onProgress: input.onProgress } : {})
+      })
+      await incoming!.save({ ...look!.update, whole: false, seen: outcome.seen })
+      brought = outcome.brought
+      leftToBring = outcome.left
+      // Files have new marks, and the log has new changes that are already
+      // in the copy.
+      memory.entries = null
+      store.forget?.()
+      work = workFrom(current, input, now())
+    }
+    if (!work) {
+      await (renewing as Promise<void> | null)
+      await write({ ...current, lease: null, nonce: nonce() })
+      return { state: leftToBring ? 'partial' : 'done', record: current, written, removed, brought }
+    }
+
     // --- What should be there ----------------------------------------------
     const wanted = new Map<string, S3SyncIndexFile>()
     const refusedPaths = new Set<string>()
@@ -524,7 +581,7 @@ export async function updateReadableCopy(input: ReadableCopyInput): Promise<Read
       lease: null,
       nonce: nonce()
     })
-    return { state: complete ? 'done' : 'partial', record: current, written, removed }
+    return { state: complete && !leftToBring ? 'done' : 'partial', record: current, written, removed, brought }
   } catch (error) {
     // Start the next pass from what is really there, and let another device
     // have a turn now rather than when the lease runs out.
@@ -535,7 +592,7 @@ export async function updateReadableCopy(input: ReadableCopyInput): Promise<Read
       await write({ ...current, lease: null, nonce: nonce() }).catch(() => undefined)
     }
     memory.nonce = null
-    if (error instanceof ReadableCopyBusyError) return { state: 'busy', record: current, written, removed }
+    if (error instanceof ReadableCopyBusyError) return { state: 'busy', record: current, written, removed, brought }
     throw error
   }
 }

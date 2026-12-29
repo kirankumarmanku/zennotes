@@ -120,6 +120,16 @@ export interface SyncCopyStatus {
     /** Left for a computer: too large for this phone. */
     large: SyncCopyProblem
   } | null
+  /** Only where files people add there come into the vault (Google Drive):
+   *  the ones that did not. */
+  incoming?: {
+    /** A name Zotly can't use, or a file this account may not change. */
+    refused: SyncCopyProblem
+    /** Google Docs and the like, which have no file to bring in. */
+    native: SyncCopyProblem
+    /** Too large for this device. */
+    large: SyncCopyProblem
+  }
 }
 
 /** A running sync's file count: `receiving` from the bucket, `sending` to it,

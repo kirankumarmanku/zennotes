@@ -7,14 +7,15 @@
  * bytes) and its bytes' SHA-256. One search by the first finds the whole
  * copy, a thousand files a request, so there is no list to keep in step.
  * Drive's own SHA-256 of a file against the one in its property tells
- * whether anyone has edited it since.
+ * whether anyone has edited it since. What people add or edit here comes
+ * back into the vault: see google-drive-incoming.ts.
  *
  * Folders are shared with the person: a folder of the right name is used
  * whoever made it, and only one Zotly made is ever removed, once empty.
  * Whatever goes is moved to Drive's trash, where it stays for 30 days.
  */
 
-import { ReadableCopyBusyError, readableCopyKey, type ReadableCopyEntry, type ReadableCopyRecord, type ReadableCopyStore } from './readable-copy'
+import { belongsInReadableCopy, ReadableCopyBusyError, readableCopyKey, type ReadableCopyEntry, type ReadableCopyRecord, type ReadableCopyStore } from './readable-copy'
 import { contentTypeFor } from './readable-copy-s3'
 import { sha256Hex } from './s3-object-store'
 import type { S3SyncIndexFile } from './s3-sync-remote'
@@ -33,14 +34,8 @@ import {
   GOOGLE_DRIVE_DATA_FOLDER_KEY,
   isGoogleDriveSyncDataFolder
 } from './google-drive-data-folder'
+import { COPY, createGoogleDriveIncoming, HASH, PATH, PLACE } from './google-drive-incoming'
 
-/** The picked folder's id, on every file and folder Zotly makes in the copy. */
-const COPY = 'zotlyCopy'
-const PATH = 'zotlyPath'
-const HASH = 'zotlySha256'
-/** Where Zotly put it: the parent's id and a hash of the name. A file that is
- *  somewhere else now was moved by hand and is no longer part of the copy. */
-const PLACE = 'zotlyPlace'
 /** Google asks for no more than about 3 writes a second per account, and
  *  the sync itself comes first. */
 export const GOOGLE_DRIVE_COPY_WRITES = 2
@@ -71,6 +66,9 @@ export function createGoogleDriveReadableCopyStore(options: {
   pickedFolderId: string
   folderName: string | null
   vaultId: string
+  /** Stands for the sign-in; with it, files people add or edit in the folder
+   *  come back into the vault (google-drive-incoming.ts). */
+  source?: string
   sleep?: (ms: number) => Promise<void>
 }): ReadableCopyStore {
   const { client, pickedFolderId: root, vaultId } = options
@@ -88,11 +86,20 @@ export function createGoogleDriveReadableCopyStore(options: {
   const placeOf = async (parent: string, name: string): Promise<string> => `${parent}:${(await sha256Hex(name)).slice(0, 16)}`
 
   async function childFolder(parent: string, name: string): Promise<GoogleDriveFile | null> {
-    const found = await client.listAll(
-      [`${literal(parent)} in parents`, `name = ${literal(name)}`, 'trashed = false', `mimeType = '${GOOGLE_DRIVE_FOLDER_MIME}'`].join(' and ')
+    const isFolder = `mimeType = '${GOOGLE_DRIVE_FOLDER_MIME}'`
+    const found = await client.listAll([`${literal(parent)} in parents`, `name = ${literal(name)}`, 'trashed = false', isFolder].join(' and '))
+    // Drive compares names without case; a vault's folders are told apart by
+    // it, but one that only differs in case is the same folder on most disks.
+    const exact = found.filter((folder) => folder.name === name).sort(byCreation)[0]
+    if (exact) return exact
+    // The same name can be spelled in two ways in Unicode: a folder made on a
+    // Mac has its accents as separate characters.
+    const spelled = /[^\x00-\x7f]/.test(name) ? await client.listAll([`${literal(parent)} in parents`, 'trashed = false', isFolder].join(' and ')) : []
+    return (
+      spelled.filter((folder) => folder.name.normalize('NFC') === name).sort(byCreation)[0] ??
+      found.filter((folder) => folder.name.toLowerCase() === name.toLowerCase()).sort(byCreation)[0] ??
+      null
     )
-    // Drive compares names without case; a vault's folders are told apart by it.
-    return found.filter((folder) => folder.name === name).sort(byCreation)[0] ?? null
   }
 
   function folder(path: string, create: boolean): Promise<string | null> {
@@ -143,7 +150,14 @@ export function createGoogleDriveReadableCopyStore(options: {
   async function still(entry: ReadableCopyEntry): Promise<GoogleDriveFile | null> {
     const file = await client.file((entry.ref as GoogleDriveFile).id, GOOGLE_DRIVE_MARKED_FIELDS)
     const now = file ? await entryOf(file) : null
-    return file && now && now.key === entry.key && now.sha256 === entry.sha256 && !now.edited ? file : null
+    if (!file || !now || now.key !== entry.key || now.sha256 !== entry.sha256 || now.edited) return null
+    if (!file.sha256Checksum) {
+      // Drive has not said what the file holds: see for ourselves, rather
+      // than write over someone's edit.
+      const bytes = await client.download(file.id)
+      if (!bytes || (await sha256Hex(bytes)) !== now.sha256) return null
+    }
+    return file
   }
 
   async function made(file: GoogleDriveFile): Promise<ReadableCopyEntry> {
@@ -167,7 +181,38 @@ export function createGoogleDriveReadableCopyStore(options: {
     ).sort(byCreation)
   }
 
+  async function check(): Promise<void> {
+    if (checked) return
+    if (await isGoogleDriveSyncDataFolder(client, root)) throw new GoogleDriveCopyUnavailableError(GOOGLE_DRIVE_COPY_INSIDE_DATA)
+    checked = true
+  }
+
+  function refuses(path: string): string | null {
+    const top = path.split('/')[0].toLowerCase()
+    return top === GOOGLE_DRIVE_DATA_FOLDER || top === GOOGLE_DRIVE_DATA_FOLDER_KEY
+      ? 'Zotly keeps its own data under that name in the Drive folder.'
+      : null
+  }
+
   return {
+    ...(options.source
+      ? {
+          incoming: createGoogleDriveIncoming({
+            client,
+            root,
+            source: options.source,
+            keyOf: readableCopyKey,
+            belongs: belongsInReadableCopy,
+            refuses,
+            folder,
+            placeOf,
+            check,
+            foldersChanged: () => folders.clear(),
+            contentType: driveType
+          })
+        }
+      : {}),
+
     location: options.folderName ? `the folder ${options.folderName}` : 'your Drive folder',
     concurrency: CONCURRENCY,
     listsEverything: true,
@@ -261,22 +306,14 @@ export function createGoogleDriveReadableCopyStore(options: {
       recordFolder = null
     },
 
-    refuses(path) {
-      const top = path.split('/')[0].toLowerCase()
-      return top === GOOGLE_DRIVE_DATA_FOLDER || top === GOOGLE_DRIVE_DATA_FOLDER_KEY
-        ? 'Zotly keeps its own data under that name in the Drive folder.'
-        : null
-    },
+    refuses,
 
     isRefusal(error) {
       return error instanceof GoogleDriveRequestError && error.status === 400
     },
 
     async readRecord() {
-      if (!checked) {
-        if (await isGoogleDriveSyncDataFolder(client, root)) throw new GoogleDriveCopyUnavailableError(GOOGLE_DRIVE_COPY_INSIDE_DATA)
-        checked = true
-      }
+      await check()
       const file = (await recordFiles())[0]
       const body = file ? await client.download(file.id) : null
       if (!file || !body) return null

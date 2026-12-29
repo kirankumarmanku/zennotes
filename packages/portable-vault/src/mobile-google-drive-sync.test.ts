@@ -103,6 +103,23 @@ describe('Google Drive sync on a phone', () => {
     assert.equal(await two.vault.fs.readText('hello.md'), 'from the phone\n')
   })
 
+  it('brings a file someone put in the folder onto the phone', async () => {
+    const add = (id: string, name: string, mimeType: string, parent: string, text = '') =>
+      drive.files.set(id, { ...drive.files.get('notes-folder')!, id, name, mimeType, parents: [parent], body: new TextEncoder().encode(text), properties: {} })
+    add('trips', 'Trips', 'application/vnd.google-apps.folder', 'notes-folder')
+    add('japan', 'japan.md', 'text/markdown', 'trips', 'tickets\n')
+    const one = phone()
+    await one.vault.fs.writeText('hello.md', 'from the phone\n')
+    await signInMobileGoogleDrive(one.vault)
+    await googleSendsBack(one, 'phone')
+    await connectMobileGoogleDrive(one.vault, { folderId: 'notes-folder', vaultName: 'Notes' })
+    for (let i = 0; i < 400 && !drive.files.get('japan')!.properties.zotlyPath; i += 1) await new Promise((resolve) => setTimeout(resolve, 10))
+    const result = await syncMobileGoogleDriveVault(one.vault)
+    assert.equal(result.pulled, 1)
+    assert.equal(await one.vault.fs.readText('Trips/japan.md'), 'tickets\n')
+    assert.equal(drive.files.get('japan')!.trashed, false)
+  })
+
   it('syncs one vault with a bucket and a Drive folder at once', async () => {
     const both = phone()
     await both.vault.fs.writeText('both.md', 'on both\n')

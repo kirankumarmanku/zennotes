@@ -370,6 +370,8 @@ export interface S3SyncIndexFile {
   sha256: string
   byteLength: number
   mediaType: string
+  itemId: string
+  revision: number
 }
 
 export type S3SyncRemote = CloudSyncRemote & {
@@ -385,6 +387,19 @@ export type S3SyncRemote = CloudSyncRemote & {
   index(vaultId: string, after: number): { sequence: number; files: S3SyncIndexFile[]; changed: string[] | null } | null
   /** A file's bytes by hash, checked against it. */
   blob(vaultId: string, sha256: string): Promise<Uint8Array>
+  /** Read what other devices appended to the log since, so `index` is up to
+   *  date. Not while a run uses this remote. */
+  refresh(vaultId: string): Promise<void>
+  /**
+   * `mutate` for changes that come from no device's disk (a file someone put
+   * in the Drive folder): `bytes` holds each upsert's content by its
+   * SHA-256, and the mutations carry none. Not while a run uses this remote.
+   */
+  append(
+    vaultId: string,
+    body: CloudSyncMutationRequest,
+    bytes: ReadonlyMap<string, Uint8Array>
+  ): Promise<CloudSyncMutationResponse>
 }
 
 export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
@@ -767,6 +782,41 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
     return next > state.sequence ? [...paths] : null
   }
 
+  /** Append a batch at the end of the log, re-checked against what won when
+   *  another device got there first. */
+  async function commit(
+    vaultId: string,
+    body: CloudSyncMutationRequest,
+    bodies: Map<string, UploadBody>
+  ): Promise<CloudSyncMutationResponse> {
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      const state = await refresh(vaultId)
+      const { draft, acknowledged, conflicts, changes, uploads } = plan(state, body.mutations, bodies)
+      if (changes.length === 0) return { acknowledged, conflicts, cursor: state.sequence }
+      await upload(vaultId, uploads)
+      const record: S3SyncLogRecord = { format: FORMAT, first_sequence: changes[0].sequence, changes }
+      const key = logKey(vaultId, record.first_sequence)
+      try {
+        await store.put(key, json(record), { ifNoneMatch: '*', contentType: 'application/json' })
+      } catch (error) {
+        if (error instanceof S3PreconditionFailedError) continue
+        throw error
+      }
+      records.set(key, record)
+      logKeys.get(vaultId)?.push(key)
+      // The batch is durable: adopt the draft as this device's index.
+      draft.floor = state.floor
+      states.set(vaultId, draft)
+      if (draft.sequence - draft.lastSnapshot >= snapshotEvery) await writeSnapshot(vaultId, draft)
+      return { acknowledged, conflicts, cursor: draft.sequence }
+    }
+    throw new S3SyncError(
+      'Other devices kept writing to the sync bucket at the same moment. Sync will try again.',
+      503,
+      'SYNC_BUSY'
+    )
+  }
+
   return {
     itemContentConcurrency: concurrency,
 
@@ -779,7 +829,9 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
           path: item.path,
           sha256: item.sha256,
           byteLength: item.byte_length,
-          mediaType: item.media_type
+          mediaType: item.media_type,
+          itemId: item.item_id,
+          revision: item.revision
         })),
         changed: changedSince(vaultId, state, after)
       }
@@ -889,33 +941,24 @@ export function createS3SyncRemote(options: S3SyncRemoteOptions): S3SyncRemote {
     },
 
     async mutate(vaultId, body: CloudSyncMutationRequest): Promise<CloudSyncMutationResponse> {
-      const bodies = await resolveUploads(body.mutations)
-      for (let attempt = 0; attempt < attempts; attempt++) {
-        const state = await refresh(vaultId)
-        const { draft, acknowledged, conflicts, changes, uploads } = plan(state, body.mutations, bodies)
-        if (changes.length === 0) return { acknowledged, conflicts, cursor: state.sequence }
-        await upload(vaultId, uploads)
-        const record: S3SyncLogRecord = { format: FORMAT, first_sequence: changes[0].sequence, changes }
-        const key = logKey(vaultId, record.first_sequence)
-        try {
-          await store.put(key, json(record), { ifNoneMatch: '*', contentType: 'application/json' })
-        } catch (error) {
-          if (error instanceof S3PreconditionFailedError) continue
-          throw error
+      return await commit(vaultId, body, await resolveUploads(body.mutations))
+    },
+
+    async append(vaultId, body, bytes) {
+      const bodies = new Map<string, UploadBody>()
+      for (const m of body.mutations) {
+        if (m.type !== 'upsert' || bodies.has(m.content.sha256)) continue
+        const found = bytes.get(m.content.sha256)
+        if (!found || (await sha256Hex(found)) !== m.content.sha256) {
+          throw new S3SyncError(`A file's bytes do not match the hash sent with them (${m.content.sha256}).`, 422, 'VALIDATION_FAILED')
         }
-        records.set(key, record)
-        logKeys.get(vaultId)?.push(key)
-        // The batch is durable: adopt the draft as this device's index.
-        draft.floor = state.floor
-        states.set(vaultId, draft)
-        if (draft.sequence - draft.lastSnapshot >= snapshotEvery) await writeSnapshot(vaultId, draft)
-        return { acknowledged, conflicts, cursor: draft.sequence }
+        bodies.set(m.content.sha256, found)
       }
-      throw new S3SyncError(
-        'Other devices kept writing to the sync bucket at the same moment. Sync will try again.',
-        503,
-        'SYNC_BUSY'
-      )
+      return await commit(vaultId, body, bodies)
+    },
+
+    async refresh(vaultId) {
+      await refresh(vaultId)
     },
 
     async revision(vaultId, itemId, revision, contentOptions: CloudSyncContentRequestOptions = {}): Promise<CloudSyncRevisionResponse> {

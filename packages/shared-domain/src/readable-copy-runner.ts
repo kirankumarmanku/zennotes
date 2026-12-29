@@ -8,6 +8,8 @@ import {
   type ReadableCopyStore
 } from './readable-copy'
 import type { S3SyncRemote } from './s3-sync-remote'
+import type { IncomingState } from './readable-copy-incoming'
+import type { ReadableCopyInput } from './readable-copy'
 
 /**
  * Runs the readable copy after syncs, for S3SyncHostService: at most one pass
@@ -35,6 +37,8 @@ export interface SavedCopyStatus {
   error: string | null
   problems: SyncCopyStatus['problems']
   unavailable?: boolean
+  /** What this device has seen of the files people changed there. */
+  incoming?: IncomingState | null
 }
 
 interface CopyRun {
@@ -66,6 +70,8 @@ export interface CopyAfterSync {
   whileIdle(): Promise<void>
   describeError(error: unknown): { message: string; unavailable?: boolean }
   save(status: SavedCopyStatus): Promise<void>
+  /** For a copy that takes in what people change there. */
+  incoming?: ReadableCopyInput['incoming']
 }
 
 export class ReadableCopyRunner {
@@ -151,6 +157,7 @@ export class ReadableCopyRunner {
         vaultCreatedAt: input.vaultCreatedAt,
         index: (after) => input.remote.index(input.vaultId, after),
         read: (sha256) => input.remote.blob(input.vaultId, sha256),
+        ...(input.incoming ? { incoming: input.incoming } : {}),
         whileIdle: () => input.whileIdle(),
         signal: run.abort.signal,
         onProgress: (done, total) => {
@@ -195,6 +202,14 @@ export class ReadableCopyRunner {
     if (run.timer) clearTimeout(run.timer)
   }
 
+  /** A choice changed files there: look at the copy afresh next time. */
+  forget(key: string): void {
+    const run = this.runs.get(key)
+    if (!run) return
+    run.memory.entries = null
+    run.store.forget?.()
+  }
+
   /** Resolves when no pass is running or due to follow at once. For tests. */
   async settled(key: string): Promise<void> {
     for (let run = this.runs.get(key); run?.running; run = this.runs.get(key)) await run.running
@@ -211,9 +226,20 @@ export class ReadableCopyRunner {
       files: saved?.files ?? 0,
       finishedAt: saved?.finishedAt ?? null,
       error: saved?.error ?? null,
-      problems: saved?.problems ?? null
+      problems: saved?.problems ?? null,
+      ...(saved?.incoming ? { incoming: incomingProblems(saved.incoming) } : {})
     }
   }
+}
+
+/** Files people put there that are not in the vault, for Settings. The ones
+ *  that wait for a pick are in the conflict list instead. */
+function incomingProblems(state: IncomingState): NonNullable<SyncCopyStatus['incoming']> {
+  const named = (why: IncomingState['open'][number]['why']) => {
+    const paths = state.open.filter((open) => open.why === why).map((open) => open.path)
+    return { count: paths.length, paths: paths.sort().slice(0, 5) }
+  }
+  return { refused: named('refused'), native: named('native'), large: named('large') }
 }
 
 function savedFrom(location: string, record: ReadableCopyRecord): SavedCopyStatus {

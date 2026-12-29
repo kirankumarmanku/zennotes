@@ -29,13 +29,25 @@ function files(problem: SyncCopyProblem): string {
   return more > 0 ? `${names} and ${count(more)} more` : names
 }
 
-/** What the copy left alone, each with what the person can do about it. */
+/** What the copy, or the way back into the vault, left alone, each with what the person can do about it. */
 export function syncCopyNotices(copy: CopyStatus, target: SyncCopyTarget): string[] {
-  const problems = copy.problems
-  if (!problems) return []
-  const place = target === 'drive' ? 'Google Drive' : 'the bucket'
   const n = (problem: SyncCopyProblem) => (problem.count === 1 ? '1 file' : `${count(problem.count)} files`)
   const out: string[] = []
+  const incoming = copy.incoming
+  if (incoming?.refused.count) {
+    out.push(
+      `${n(incoming.refused)} in Google Drive could not come into Zotly, because of the name or because this Google account may not change ${incoming.refused.count === 1 ? 'it' : 'them'}: ${files(incoming.refused)}. A name can’t have : * ? " < > | or a slash in it.`
+    )
+  }
+  if (incoming?.large.count) {
+    out.push(`${n(incoming.large)} added in Google Drive ${incoming.large.count === 1 ? 'is' : 'are'} too large to bring in from here: ${files(incoming.large)}. Zotly on your computer brings in files up to 100 MB.`)
+  }
+  if (incoming?.native.count) {
+    out.push(`${n(incoming.native)} made with Google Docs, Sheets or the like ${incoming.native.count === 1 ? 'stays' : 'stay'} in Google Drive only: ${files(incoming.native)}.`)
+  }
+  const problems = copy.problems
+  if (!problems) return out
+  const place = target === 'drive' ? 'Google Drive' : 'the bucket'
   if (problems.undeletable.count) {
     out.push(
       target === 'bucket'
@@ -43,7 +55,9 @@ export function syncCopyNotices(copy: CopyStatus, target: SyncCopyTarget): strin
         : `Google Drive wouldn’t let Zotly remove ${n(problems.undeletable)}: ${files(problems.undeletable)}.`
     )
   }
-  if (problems.edited.count) {
+  // In a Drive folder these come back into the vault, or wait in the list of
+  // notes changed in two places.
+  if (target === 'bucket' && problems.edited.count) {
     out.push(
       `${n(problems.edited)} in the copy ${problems.edited.count === 1 ? 'was' : 'were'} changed in ${place}, so Zotly leaves ${problems.edited.count === 1 ? 'it' : 'them'} alone: ${files(problems.edited)}. Edits made there don’t come back to Zotly. Delete ${problems.edited.count === 1 ? 'it' : 'one'} there to get Zotly’s version again.`
     )

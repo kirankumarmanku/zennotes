@@ -634,6 +634,20 @@ function normalizedResolutionFiles(
   return normalized
 }
 
+/**
+ * How a file that is on no device yet goes into the sync log: the same kind,
+ * encoding and type a device's scan of it would give. Text with a byte order
+ * mark goes as bytes, because decoding it as text would drop the mark.
+ */
+export function describeCloudSyncFile(
+  path: string,
+  bytes: Uint8Array
+): { kind: 'text' | 'binary'; encoding: 'utf8' | 'base64'; media_type: string } {
+  const marked = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
+  const text = !marked && decodeText(path, bytes) !== null
+  return { kind: text ? 'text' : 'binary', encoding: text ? 'utf8' : 'base64', media_type: mediaType(path, text) }
+}
+
 function decodeText(path: string, bytes: Uint8Array): string | null {
   if (!TEXT_EXTENSIONS.has(extension(path))) return null
   try {

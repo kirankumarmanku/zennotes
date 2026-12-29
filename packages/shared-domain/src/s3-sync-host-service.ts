@@ -19,6 +19,7 @@ import type {
 } from './cloud-sync-coordinator'
 import type { CloudSyncState } from './cloud-sync-engine'
 import { cloudSyncPathKey } from './cloud-sync'
+import { describeCloudSyncFile } from './cloud-sync-portable-filesystem'
 import {
   createS3HttpObjectStore,
   S3PreconditionFailedError,
@@ -28,7 +29,16 @@ import {
 } from './s3-object-store'
 import { createS3SyncRemote, ensureS3SyncVault, S3SyncError, type S3SyncRemote, type S3SyncUploadSource } from './s3-sync-remote'
 import { ReadableCopyRunner, type ReadableCopyOptions, type SavedCopyStatus } from './readable-copy-runner'
-import type { ReadableCopyStore } from './readable-copy'
+import type { ReadableCopyInput, ReadableCopyStore } from './readable-copy'
+import {
+  applyIncoming,
+  IncomingChoiceError,
+  parseIncomingState,
+  type IncomingOpen,
+  type IncomingUpdate,
+  type IncomingVault,
+  type ReadableCopyIncoming
+} from './readable-copy-incoming'
 import { createS3ReadableCopyStore } from './readable-copy-s3'
 import {
   readZotlyLegacyNotes,
@@ -213,6 +223,14 @@ export interface S3SyncHostServiceDependencies {
 }
 
 const DEFAULT_PREFIX = 'zotly/'
+/** Starts the id of a conflict between a note and its file in the copy. */
+const COPY_CONFLICT = 'copy:'
+const PREVIEW_BYTES = 1024 * 1024
+
+/** Files in the copy that changed, as their notes did: the person picks. */
+function copyConflicts(settings: S3SyncVaultSettings): IncomingOpen[] {
+  return parseIncomingState(settings.copy?.incoming)?.open.filter((open) => open.why === 'conflict') ?? []
+}
 
 /** Written beside the vault in the bucket once the older Zotly app's notes
  *  are in it, so a second device does not bring them in again (and bring
@@ -274,7 +292,8 @@ export class S3SyncHostService {
           path: conflict.path,
           kind: 'first-sync' as const
         })),
-        ...(await this.pendingConflicts(vault, settings).catch(() => []))
+        ...(await this.pendingConflicts(vault, settings).catch(() => [])),
+        ...copyConflicts(settings).map((open) => ({ id: COPY_CONFLICT + open.id, path: open.path, kind: 'edit' as const }))
       ]
     }
     return {
@@ -414,7 +433,9 @@ export class S3SyncHostService {
               previousVaultId: kept,
               vaultCreatedAt: null,
               bootstrapConflicts: [],
-              lastError: null
+              lastError: null,
+              // Seen against the other vault's notes: look afresh.
+              ...(settings.copy ? { copy: { ...settings.copy, incoming: null } } : {})
             }
           : null
       )
@@ -478,12 +499,16 @@ export class S3SyncHostService {
       }
     }
     const running = (this.dependencies.withRun ? this.dependencies.withRun(vault, run) : run())
-      .then((summary): S3SyncRunResult => {
+      .then(async (summary): Promise<S3SyncRunResult> => {
         const imported = this.imported.get(vault.key)
+        const settings = await this.vaultSettings(vault)
         return {
           pulled: summary.pulled,
           pushed: summary.pushed,
-          conflicts: (summary.pending_conflicts?.length ?? 0) + summary.bootstrap_conflicts.length,
+          conflicts:
+            (summary.pending_conflicts?.length ?? 0) +
+            summary.bootstrap_conflicts.length +
+            (settings ? copyConflicts(settings).length : 0),
           ...(imported ? { imported: imported.notes, importedLocked: imported.locked } : {})
         }
       })
@@ -649,10 +674,131 @@ export class S3SyncHostService {
           : { message: this.describe(error, settings.bucket) },
       save: async (copy) => {
         await this.updateSettings(vault, (current) =>
-          current && current.vaultId === settings.vaultId && current.bucket === settings.bucket ? { ...current, copy } : current
+          current && current.vaultId === settings.vaultId && current.bucket === settings.bucket
+            ? { ...current, copy: { ...copy, ...(current.copy?.incoming ? { incoming: current.copy.incoming } : {}) } }
+            : current
         )
+      },
+      incoming: this.incomingHooks(vault, settings, remote.remote)
+    })
+  }
+
+  /** The way from the copy into the vault: this device's place in what
+   *  people changed there, and the log their changes go into. */
+  private incomingHooks(
+    vault: S3SyncVaultRef,
+    settings: S3SyncVaultSettings,
+    remote: S3SyncRemote
+  ): NonNullable<ReadableCopyInput['incoming']> {
+    return {
+      load: async () => parseIncomingState((await this.vaultSettings(vault))?.copy?.incoming),
+      save: async (update) => {
+        await this.saveIncoming(vault, settings, update)
+      },
+      // A sync uses the same remote, so neither runs during one.
+      refresh: () => this.exclusiveStep(vault, () => remote.refresh(settings.vaultId)),
+      append: (body, bytes) => this.exclusiveStep(vault, () => remote.append(settings.vaultId, body, bytes))
+    }
+  }
+
+  private async saveIncoming(vault: S3SyncVaultRef, settings: S3SyncVaultSettings, update: IncomingUpdate): Promise<void> {
+    const before = parseIncomingState((await this.vaultSettings(vault))?.copy?.incoming)
+    if (before && before.source === update.source && before.token === update.token && !update.whole && !update.seen.size) return
+    await this.updateSettings(vault, (current) => {
+      if (!current || current.vaultId !== settings.vaultId || current.bucket !== settings.bucket) return current
+      const copy: SavedCopyStatus = current.copy ?? { location: null, files: 0, finishedAt: null, error: null, problems: null }
+      return { ...current, copy: { ...copy, incoming: applyIncoming(parseIncomingState(copy.incoming), update) } }
+    })
+  }
+
+  /** `exclusive`, with Disconnect able to stop it as it stops a run. */
+  private exclusiveStep<T>(vault: S3SyncVaultRef, step: () => Promise<T>): Promise<T> {
+    return this.exclusive(vault.key, async () => {
+      const own = this.runAborts.has(vault.key) ? null : new AbortController()
+      if (own) this.runAborts.set(vault.key, own)
+      try {
+        return await step()
+      } finally {
+        if (own && this.runAborts.get(vault.key) === own) this.runAborts.delete(vault.key)
       }
     })
+  }
+
+  /** A conflict between a note and its file in the copy, with what settles it. */
+  private async copyConflict(
+    vault: S3SyncVaultRef,
+    settings: S3SyncVaultSettings,
+    conflictId: string
+  ): Promise<{ open: IncomingOpen; incoming: ReadableCopyIncoming; files: IncomingVault }> {
+    const open = copyConflicts(settings).find((candidate) => COPY_CONFLICT + candidate.id === conflictId)
+    const secret = await this.dependencies.secrets.get(vault.key)
+    const incoming = open && secret ? this.dependencies.target?.createCopyStore?.(settings, secret).incoming : undefined
+    if (!open || !incoming) throw new S3SyncInputError('That conflict was already settled.')
+    const remote = await this.remoteFor(vault, settings)
+    // An app just opened has not read the log yet.
+    if (!remote.index(settings.vaultId, 0)) await this.exclusiveStep(vault, () => remote.refresh(settings.vaultId))
+    return {
+      open,
+      incoming,
+      files: {
+        files: () => remote.index(settings.vaultId, 0)?.files ?? [],
+        read: (sha256) => remote.blob(settings.vaultId, sha256),
+        refresh: () => remote.refresh(settings.vaultId),
+        append: (body, bytes) => remote.append(settings.vaultId, body, bytes)
+      }
+    }
+  }
+
+  private async resolveCopyConflict(
+    vault: S3SyncVaultRef,
+    settings: S3SyncVaultSettings,
+    conflictId: string,
+    choice: S3SyncConflictChoice
+  ): Promise<void> {
+    try {
+      const { open, incoming, files } = await this.copyConflict(vault, settings, conflictId)
+      await this.exclusiveStep(vault, () =>
+        incoming.settle({
+          open,
+          choice,
+          vault: files,
+          besidePath: (path) => s3KeepBothPath(path, this.device),
+          ...(this.dependencies.readableCopy?.maxBytes !== undefined ? { maxBytes: this.dependencies.readableCopy.maxBytes } : {})
+        })
+      )
+      await this.updateSettings(vault, (current) => {
+        const state = parseIncomingState(current?.copy?.incoming)
+        return current?.copy && state
+          ? { ...current, copy: { ...current.copy, incoming: { ...state, open: state.open.filter((other) => other.id !== open.id) } } }
+          : current
+      })
+      this.copies?.forget(vault.key)
+    } catch (error) {
+      if (error instanceof S3SyncInputError) throw error
+      if (error instanceof IncomingChoiceError) throw new S3SyncInputError(error.message)
+      throw new Error(this.describe(error, settings.bucket))
+    }
+  }
+
+  private async copyConflictPreview(
+    vault: S3SyncVaultRef,
+    settings: S3SyncVaultSettings,
+    conflictId: string
+  ): Promise<S3SyncConflictPreview> {
+    const { open, incoming, files } = await this.copyConflict(vault, settings, conflictId)
+    const note = files.files().find((file) => cloudSyncPathKey(file.path) === cloudSyncPathKey(open.path))
+    if (!note) throw new IncomingChoiceError('That conflict was already settled.')
+    const [there, bytes] = await Promise.all([
+      incoming.preview(open),
+      note.byteLength <= PREVIEW_BYTES ? files.read(note.sha256) : Promise.resolve(null)
+    ])
+    const text = bytes && describeCloudSyncFile(note.path, bytes).encoding === 'utf8' ? new TextDecoder().decode(bytes) : null
+    return {
+      id: conflictId,
+      path: note.path,
+      local: { text, deleted: false, byteLength: note.byteLength },
+      remote: { text: there.text, deleted: false, byteLength: there.byteLength }
+    }
   }
 
   /** For tests: resolves when the readable copy has nothing left to do now. */
@@ -670,6 +816,7 @@ export class S3SyncHostService {
       throw new S3SyncInputError(`Choose this ${this.device}’s version, the bucket’s, or both.`)
     }
     const settings = await this.requireSettings(vault)
+    if (conflictId.startsWith(COPY_CONFLICT)) return await this.resolveCopyConflict(vault, settings, conflictId, choice)
     await this.exclusive(vault.key, async () => {
       const coordinator = await this.coordinator(vault, settings)
       try {
@@ -721,6 +868,7 @@ export class S3SyncHostService {
     }
     const settings = await this.requireSettings(vault)
     try {
+      if (conflictId.startsWith(COPY_CONFLICT)) return await this.copyConflictPreview(vault, settings, conflictId)
       const coordinator = await this.coordinator(vault, settings)
       if (conflictId.startsWith('first-sync:')) {
         const itemId = conflictId.slice('first-sync:'.length)

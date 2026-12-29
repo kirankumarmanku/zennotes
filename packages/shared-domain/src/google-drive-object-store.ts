@@ -144,6 +144,17 @@ export interface GoogleDriveFile {
   properties?: Record<string, string>
   sha256Checksum?: string
   trashed?: boolean
+  /** Only with {@link GOOGLE_DRIVE_INCOMING_FIELDS}. */
+  modifiedTime?: string
+  capabilities?: { canEdit?: boolean }
+}
+
+/** One entry of Drive's change list: a file or folder as it is now. */
+export interface GoogleDriveChange {
+  fileId: string
+  /** Deleted for good, or no longer visible to this account. */
+  removed: boolean
+  file: GoogleDriveFile | null
 }
 
 export interface GoogleDriveFolderEntry {
@@ -154,6 +165,8 @@ export interface GoogleDriveFolderEntry {
 const FILE_FIELDS = 'id,name,mimeType,createdTime,size'
 /** With where a file is, Zotly's marks on it and its bytes' hash. */
 export const GOOGLE_DRIVE_MARKED_FIELDS = `${FILE_FIELDS},parents,properties,sha256Checksum,trashed`
+/** With what tells whether a file someone put there can come into the vault. */
+export const GOOGLE_DRIVE_INCOMING_FIELDS = `${GOOGLE_DRIVE_MARKED_FIELDS},modifiedTime,capabilities(canEdit)`
 
 /** A Drive query string literal: backslashes and quotes escaped. */
 export function googleDriveQueryLiteral(value: string): string {
@@ -315,8 +328,48 @@ export class GoogleDriveClient {
     return response ? ((await response.json()) as GoogleDriveFile) : null
   }
 
-  async download(id: string): Promise<Uint8Array | null> {
-    const response = await this.media(id, {})
+  /** Where Drive's list of changes stands now, for {@link changes} later. */
+  async changesToken(): Promise<string> {
+    const params = new URLSearchParams({ supportsAllDrives: 'true' })
+    return (await this.json<{ startPageToken: string }>(`${API}/changes/startPageToken?${params}`)).startPageToken
+  }
+
+  /**
+   * Every file and folder this account can see that changed since `token`,
+   * each as it is now, and the token for next time. One small request when
+   * nothing did.
+   */
+  async changes(token: string): Promise<{ changes: GoogleDriveChange[]; token: string }> {
+    const out = new Map<string, GoogleDriveChange>()
+    let pageToken = token
+    for (;;) {
+      const params = new URLSearchParams({
+        pageToken,
+        fields: `nextPageToken,newStartPageToken,changes(changeType,removed,fileId,file(${GOOGLE_DRIVE_INCOMING_FIELDS}))`,
+        pageSize: String(PAGE_SIZE),
+        spaces: 'drive',
+        includeRemoved: 'true',
+        supportsAllDrives: 'true',
+        includeItemsFromAllDrives: 'true'
+      })
+      const page = await this.json<{
+        nextPageToken?: string
+        newStartPageToken?: string
+        changes?: Array<{ changeType?: string; removed?: boolean; fileId?: string; file?: GoogleDriveFile }>
+      }>(`${API}/changes?${params}`)
+      for (const change of page.changes ?? []) {
+        if (!change.fileId || (change.changeType && change.changeType !== 'file')) continue
+        out.set(change.fileId, { fileId: change.fileId, removed: change.removed === true, file: change.file ?? null })
+      }
+      if (!page.nextPageToken) return { changes: [...out.values()], token: page.newStartPageToken ?? pageToken }
+      pageToken = page.nextPageToken
+    }
+  }
+
+  /** `trustFlagged: false` for a file Zotly did not write: one Google's scan
+   *  flagged is then refused rather than fetched anyway. */
+  async download(id: string, options: { trustFlagged?: boolean } = {}): Promise<Uint8Array | null> {
+    const response = await this.media(id, {}, options.trustFlagged ?? true)
     return response ? new Uint8Array(await response.arrayBuffer()) : null
   }
 
@@ -334,7 +387,7 @@ export class GoogleDriveClient {
    * The person owns every file in the folder Zotly writes, and Zotly wrote
    * them, so it asks again with acknowledgeAbuse rather than stall the sync.
    */
-  private async media(id: string, init: RequestInit): Promise<Response | null> {
+  private async media(id: string, init: RequestInit, trustFlagged = true): Promise<Response | null> {
     const url = (acknowledge: boolean) => {
       const params = new URLSearchParams({ alt: 'media', supportsAllDrives: 'true' })
       if (acknowledge) params.set('acknowledgeAbuse', 'true')
@@ -343,7 +396,7 @@ export class GoogleDriveClient {
     try {
       return await this.request(url(false), init, true)
     } catch (error) {
-      if (!(error instanceof GoogleDriveRequestError) || error.reason !== 'cannotDownloadAbusiveFile') throw error
+      if (!trustFlagged || !(error instanceof GoogleDriveRequestError) || error.reason !== 'cannotDownloadAbusiveFile') throw error
       return await this.request(url(true), init, true)
     }
   }

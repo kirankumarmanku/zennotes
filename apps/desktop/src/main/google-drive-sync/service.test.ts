@@ -18,7 +18,8 @@ async function tempDir(): Promise<string> {
   return dir
 }
 afterEach(async () => {
-  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  // A pass over the Drive folder may still be writing down where it is.
+  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })))
 })
 
 function memorySecrets(): S3SyncSecrets & { values: Map<string, string> } {
@@ -452,6 +453,155 @@ describe('GoogleDriveSyncService', () => {
       expect(drive.files.get('mine')).toMatchObject({ name: 'zotly', trashed: false })
       expect([...drive.files.values()].filter((file) => file.parents[0] === 'mine')).toEqual([])
       expect(drive.named('.zotly')).toHaveLength(1)
+    })
+  })
+
+  describe('files the person adds or edits in the Drive folder', () => {
+    async function pair() {
+      const drive = createFakeDrive({ rootId: 'notes-folder' })
+      drive.files.get('notes-folder')!.parents = ['root']
+      const mac = await computer({ drive, code: 'mac' })
+      const phone = await computer({ drive, code: 'phone' })
+      await mac.drive!.signInWithGoogle(mac.root)
+      await phone.drive!.signInWithGoogle(phone.root)
+      await mkdir(path.join(mac.root, 'Inbox'))
+      await writeFile(path.join(mac.root, 'Inbox', 'plan.md'), 'plan\n')
+      await writeFile(path.join(mac.root, 'b.md'), 'b\n')
+      await mac.drive!.connect(mac.root, { folderId: 'notes-folder', vaultName: 'Notes' })
+      await mac.drive!.copySettled(mac.root)
+      await phone.drive!.connect(phone.root, { folderId: 'notes-folder' })
+      await phone.drive!.copySettled(phone.root)
+      /** What the app does each minute. */
+      const minute = async (device: typeof mac) => {
+        const result = await device.drive!.sync(device.root)
+        await device.drive!.copySettled(device.root)
+        return result
+      }
+      const text = (device: typeof mac, name: string) => readFile(path.join(device.root, name), 'utf8').catch(() => null)
+      const add = (name: string, body: string, parent = 'notes-folder') => {
+        const id = `mine-${name}`
+        drive.files.set(id, { ...drive.files.get('notes-folder')!, id, name, mimeType: 'text/markdown', parents: [parent], body: new TextEncoder().encode(body), properties: {}, createdTime: '2027-01-01T00:00:00.000Z' })
+        return drive.files.get(id)!
+      }
+      const edit = (name: string, body: string) => {
+        drive.named(name).find((file) => !file.trashed)!.body = new TextEncoder().encode(body)
+      }
+      return { drive, mac, phone, minute, text, add, edit }
+    }
+
+    it('reach the vault on every device, and stay in step', async () => {
+      const { drive, mac, phone, minute, text, add, edit } = await pair()
+      edit('plan.md', 'plan from Drive\n')
+      add('new.md', 'new\n', drive.named('Inbox')[0].id)
+      await minute(mac)
+      await minute(mac)
+      await minute(phone)
+      for (const device of [mac, phone]) {
+        expect(await text(device, 'Inbox/plan.md')).toBe('plan from Drive\n')
+        expect(await text(device, 'Inbox/new.md')).toBe('new\n')
+      }
+      await writeFile(path.join(phone.root, 'Inbox', 'new.md'), 'new, from the phone\n')
+      await minute(phone)
+      await minute(mac)
+      expect(drive.tree()).toMatchObject({ 'Inbox/new.md': 'new, from the phone\n', 'Inbox/plan.md': 'plan from Drive\n' })
+      expect(await text(mac, 'Inbox/new.md')).toBe('new, from the phone\n')
+      expect((await mac.drive!.status(mac.root)).conflicts).toEqual([])
+      // The sign-in itself is not in what is kept about Drive's changes.
+      expect(await readFile(path.join(mac.driveStorage, 'settings.json'), 'utf8')).not.toContain('refresh-mac')
+    })
+
+    it('never touch a note that has edits not sent yet: the engine asks', async () => {
+      const { mac, minute, text, edit } = await pair()
+      edit('plan.md', 'theirs\n')
+      await minute(mac)
+      await writeFile(path.join(mac.root, 'Inbox', 'plan.md'), 'ours, unsent\n')
+      expect((await minute(mac)).conflicts).toBe(1)
+      expect(await text(mac, 'Inbox/plan.md')).toBe('ours, unsent\n')
+    })
+
+    for (const choice of ['local', 'remote', 'both'] as const) {
+      it(`wait in the conflict list when the note changed too: ${choice}`, async () => {
+        const { drive, mac, phone, minute, text, edit } = await pair()
+        edit('plan.md', 'theirs\n')
+        await writeFile(path.join(mac.root, 'Inbox', 'plan.md'), 'ours\n')
+        await minute(mac)
+        await minute(phone)
+        expect((await minute(mac)).conflicts).toBe(1)
+        expect((await minute(phone)).conflicts).toBe(1)
+        const [conflict] = (await mac.drive!.status(mac.root)).conflicts
+        expect(conflict).toMatchObject({ path: 'Inbox/plan.md', kind: 'edit' })
+        expect(await mac.drive!.conflictPreview(mac.root, conflict.id)).toMatchObject({
+          path: 'Inbox/plan.md',
+          local: { text: 'ours\n' },
+          remote: { text: 'theirs\n' }
+        })
+        await mac.drive!.resolveConflict(mac.root, conflict.id, choice)
+        expect((await mac.drive!.status(mac.root)).conflicts).toEqual([])
+        await expect(mac.drive!.resolveConflict(mac.root, conflict.id, choice)).rejects.toThrow('already settled')
+        await minute(mac)
+        await minute(phone)
+        await minute(phone)
+        const kept = choice === 'local' ? 'ours\n' : 'theirs\n'
+        for (const device of [mac, phone]) {
+          expect(await text(device, 'Inbox/plan.md')).toBe(kept)
+          expect(await text(device, 'Inbox/plan (this computer).md')).toBe(choice === 'both' ? 'ours\n' : null)
+          expect((await device.drive!.status(device.root)).conflicts).toEqual([])
+        }
+        expect(drive.tree()['Inbox/plan.md']).toBe(kept)
+      })
+    }
+
+    it('can be settled right after the app starts again', async () => {
+      const { drive, mac, minute, text, edit } = await pair()
+      edit('b.md', 'theirs\n')
+      await writeFile(path.join(mac.root, 'b.md'), 'ours\n')
+      await minute(mac)
+      const restarted = new GoogleDriveSyncService({
+        storageDirectory: mac.driveStorage,
+        secrets: mac.driveSecrets,
+        oauth: { clientId: 'client.apps.googleusercontent.com', clientSecret: 'not-secret' },
+        openExternal: async () => undefined,
+        readableCopy: { minIntervalMs: 0 },
+        fetchImplementation: drive.fetchImplementation
+      })
+      const [conflict] = (await restarted.status(mac.root)).conflicts
+      expect(await restarted.conflictPreview(mac.root, conflict.id)).toMatchObject({ local: { text: 'ours\n' }, remote: { text: 'theirs\n' } })
+      await restarted.resolveConflict(mac.root, conflict.id, 'remote')
+      await restarted.sync(mac.root)
+      expect(await text(mac, 'b.md')).toBe('theirs\n')
+    })
+
+    it('leave every note where it is when files go from Drive', async () => {
+      const { drive, mac, phone, minute, text } = await pair()
+      drive.named('Inbox')[0].trashed = true
+      drive.files.delete(drive.named('b.md')[0].id)
+      await minute(mac)
+      await minute(phone)
+      await minute(mac)
+      for (const device of [mac, phone]) {
+        expect(await text(device, 'Inbox/plan.md')).toBe('plan\n')
+        expect(await text(device, 'b.md')).toBe('b\n')
+      }
+    })
+
+    it('go on to the bucket too when the vault syncs with both', async () => {
+      const drive = createFakeDrive({ rootId: 'notes-folder' })
+      const bucket = createMemoryS3ObjectStore()
+      const mac = await computer({ drive, bucket, code: 'mac' })
+      const laptop = await computer({ bucket })
+      await writeFile(path.join(mac.root, 'plan.md'), 'plan\n')
+      await mac.s3!.save(mac.root, bucketInput)
+      await mac.drive!.signInWithGoogle(mac.root)
+      await mac.drive!.connect(mac.root, { folderId: 'notes-folder', vaultName: 'Notes' })
+      await mac.drive!.copySettled(mac.root)
+      await laptop.s3!.save(laptop.root, bucketInput)
+      drive.named('plan.md').find((file) => !file.trashed)!.body = new TextEncoder().encode('edited in Drive\n')
+      await mac.drive!.sync(mac.root)
+      await mac.drive!.copySettled(mac.root)
+      await mac.drive!.sync(mac.root)
+      await mac.s3!.sync(mac.root)
+      await laptop.s3!.sync(laptop.root)
+      expect(await readFile(path.join(laptop.root, 'plan.md'), 'utf8')).toBe('edited in Drive\n')
     })
   })
 

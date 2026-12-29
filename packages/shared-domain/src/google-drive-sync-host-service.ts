@@ -50,6 +50,18 @@ import {
 import { S3SyncError } from './s3-sync-remote'
 import { S3PreconditionFailedError } from './s3-object-store'
 
+/** Tells one Google sign-in from another in saved settings, which never hold
+ *  the token itself: Drive's place in its change list is one account's own. */
+function signInTag(token: string): string {
+  let a = 0x811c9dc5
+  let b = 0x1000193
+  for (let i = 0; i < token.length; i += 1) {
+    a = Math.imul(a ^ token.charCodeAt(i), 0x01000193)
+    b = Math.imul(b ^ token.charCodeAt(i), 0x5bd1e995)
+  }
+  return `${(a >>> 0).toString(36)}-${(b >>> 0).toString(36)}`
+}
+
 function safeVaultId(name: string): string | null {
   try {
     return s3VaultIdFor(name)
@@ -75,7 +87,8 @@ function safeVaultId(name: string): string | null {
  * Inside the folder the person picks, Zotly keeps its sync data in one
  * folder, `.zotly`, holding `vaults/<vault>/` exactly as a bucket would, and
  * beside it the readable copy: the vault's own folders and files
- * (readable-copy-drive.ts). `.zotly` was `zotly` in older builds; the first
+ * (readable-copy-drive.ts), where files the person adds or edits come back
+ * into the vault (google-drive-incoming.ts). `.zotly` was `zotly` in older builds; the first
  * run here renames it (google-drive-data-folder.ts). In the store's keys and
  * in saved settings it stays `zotly/`.
  *
@@ -177,6 +190,7 @@ export class GoogleDriveSyncHostService {
             pickedFolderId: settings.bucket,
             folderName: this.folderNames.get(settings.bucket) ?? null,
             vaultId: settings.vaultId,
+            source: signInTag(token),
             ...(dependencies.sleep ? { sleep: dependencies.sleep } : {})
           }),
         copyUnavailable: (error) => error instanceof GoogleDriveCopyUnavailableError,
