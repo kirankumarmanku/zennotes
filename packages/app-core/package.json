@@ -1,7 +1,7 @@
 {
   "name": "@zennotes/app-core",
   "private": true,
-  "version": "2.102.2",
+  "version": "2.103.0",
   "type": "module",
   "exports": {
     "./main": "./src/main.tsx",
@@ -95,7 +95,7 @@
     "typescript": "^5.7.2",
     "vfile": "^6.0.3",
     "vite": "^6.4.6",
-    "vitest": "^3.2.6"
+    "vitest": "^4.1.12"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",

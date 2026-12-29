@@ -393,6 +393,7 @@ import {
 } from '../lib/note-folds'
 import { noteUndoHistoryFromFile, serializeNoteUndoHistory } from '../lib/note-undo-file'
 import { latestPathRewriteSeq, pathAfterRewrites } from '../lib/path-rewrites'
+import { commitPendingEdits } from '../lib/pending-edits'
 import { minimalTextChange } from '../lib/minimal-text-change'
 import { isDiskChange, resetUndoHistory } from '../lib/editor-disk-sync'
 import {
@@ -2546,6 +2547,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
         ) {
           setEditorViewRef(null)
         }
+        if (existingView) commitPendingEdits()
         existingView?.destroy()
         viewRef.current = null
         return
@@ -3015,6 +3017,9 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
     })
     seenDiskRevisionRef.current = diskRevision
     if (!pathChanged && !bodyChanged) return
+    // While the editor still holds the outgoing note: a shortcut that leaves it
+    // from a table cell does not take the focus out of the cell first.
+    if (switched && prevPath) commitPendingEdits()
     followPathRewritesInNoteUndoHistories(rewrites)
     followPathRewritesInNoteFolds(rewrites)
     if (renamed && prevPath && nextPath) {
