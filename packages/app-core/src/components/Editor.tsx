@@ -93,6 +93,11 @@ import { useClearHoveredLink, useHoveredLinkStore } from "../lib/hovered-link";
 import { StatusBar } from "./StatusBar";
 import { cloudSyncNeedsUser, useCloudSyncStatusStore } from "../lib/cloud-auto-sync";
 import { statusBarVisible } from "../lib/status-bar-visibility";
+import {
+  syncTargetNeedsUser,
+  syncTargetsShown,
+  useSyncTargetStatusStore,
+} from "../lib/sync-target-status";
 import { defineStatusBarOption } from "../lib/vim-status-bar-option";
 import { defineWrapOption } from "../lib/vim-wrap-option";
 import { EditorPane } from "./EditorPane";
@@ -1964,12 +1969,16 @@ export function Editor(): JSX.Element {
   // beside the vault name, so there the bar is only for what needs an answer.
   const showStatusBar = useStore((s) => s.showStatusBar) && !minimal;
   const cloudNeedsUser = useCloudSyncStatusStore(cloudSyncNeedsUser);
+  const targetsShown = useSyncTargetStatusStore(syncTargetsShown);
+  const targetNeedsUser = useSyncTargetStatusStore(syncTargetNeedsUser);
   const statusBarShown = statusBarVisible({
     zenMode,
     hasNote: activeNote !== null,
     cloudShown: cloudSyncVisible,
     showStatusBar,
     cloudNeedsUser,
+    syncTargetsShown: targetsShown,
+    syncTargetNeedsUser: targetNeedsUser,
   });
 
   useEffect(() => {

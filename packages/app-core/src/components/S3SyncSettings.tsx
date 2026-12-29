@@ -8,6 +8,7 @@ import { Button } from './ui/Button'
 import { SyncConflictList } from './SyncConflictList'
 import { SyncCopyStatus } from './SyncCopyStatus'
 import { onS3AutoSyncRun, onS3AutoSyncStart } from '../lib/s3-auto-sync'
+import { publishS3SyncStatus } from '../lib/sync-target-status'
 
 /** Whether this host can sync a vault with S3 (the desktop app). */
 export function s3SyncSupported(): boolean {
@@ -149,6 +150,8 @@ export function S3SyncSettings({ localVaultName }: { localVaultName: string }): 
     if (!get) return
     const next = await get()
     setStatus(next)
+    // The bottom bar shows the same, so a change made here is there at once.
+    publishS3SyncStatus(next)
     if (resetDraft) setDraft(blankDraft(next, localVaultName))
   }, [localVaultName])
 

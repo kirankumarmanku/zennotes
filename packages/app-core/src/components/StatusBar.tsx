@@ -27,6 +27,8 @@ import {
   syncRemoteMirrorNow,
 } from "../lib/remote-mirror-sync";
 import { requestSettingsTarget } from "../lib/settings-navigation";
+import { syncTargetsShown, useSyncTargetStatusStore } from "../lib/sync-target-status";
+import { CompactSyncTargetStatuses, SyncTargetStatuses } from "./SyncTargetStatus";
 import { cloudSyncRefusedPathsLabel } from "@zennotes/shared-domain/cloud-error-copy";
 
 /**
@@ -41,6 +43,11 @@ import { cloudSyncRefusedPathsLabel } from "@zennotes/shared-domain/cloud-error-
 export function StatusBar({ note }: { note: NoteContent | null }): JSX.Element {
   const cursorPosition = useStore((s) => s.editorCursorPosition);
   const syncSource = useCloudSyncStatusStore((state) => state.source);
+  const targetsShown = useSyncTargetStatusStore(syncTargetsShown);
+  // Connecting counts here: its Cancel is the way out of a sign-in.
+  const cloudKeepsRoom = useCloudSyncStatusStore(
+    (state) => state.phase === "connecting" || cloudSyncNeedsUser(state),
+  );
   const { words, characters, minutes, backlinks } = useNoteStats(note);
 
   // The target of the link the mouse is over (browser-style), shown on the left.
@@ -60,14 +67,27 @@ export function StatusBar({ note }: { note: NoteContent | null }): JSX.Element {
       >
         {hoveredLink}
       </span>
-      <div className="flex shrink-0 items-center gap-2 sm:gap-5">
+      {/* Sync keeps its room; the note's figures give way one at a time (each
+          wraps under the line, out of sight) when S3 and Drive share the bar. */}
+      <div className="flex min-w-0 items-center justify-end gap-2 sm:gap-5">
         {syncSource === "remote" ? (
           <RemoteMirrorSyncStatus separated={note !== null} />
         ) : (
-          <CloudSyncStatus separated={note !== null} />
+          // In a narrow window the S3 and Drive entries take the room, and
+          // Cloud's returns the moment it needs the person.
+          <div className={targetsShown && !cloudKeepsRoom ? "hidden min-[900px]:contents" : "contents"}>
+            <CloudSyncStatus separated={note !== null || targetsShown} />
+          </div>
         )}
+        <SyncTargetStatuses separated={note !== null} />
         {note && (
-          <>
+          <div
+            data-status-bar-stats
+            className="hidden h-8 min-w-0 flex-wrap justify-end gap-x-5 overflow-hidden leading-8 lg:flex"
+          >
+            {/* Takes the first line, so a figure too wide for what is left
+                wraps away as well. */}
+            <span aria-hidden="true" className="-mr-5 h-8 w-0" />
             <Stat className="hidden lg:inline">
               {backlinkCountLabel(backlinks)}
             </Stat>
@@ -87,7 +107,7 @@ export function StatusBar({ note }: { note: NoteContent | null }): JSX.Element {
                 Ln {cursorPosition.line}, Col {cursorPosition.column}
               </span>
             )}
-          </>
+          </div>
         )}
       </div>
     </div>
@@ -109,7 +129,10 @@ export function CompactSyncStatus({
   return source === "remote" ? (
     <RemoteMirrorSyncStatus separated={false} compact />
   ) : (
-    <CloudSyncStatus separated={false} compact iconOnly={iconOnly} />
+    <>
+      <CompactSyncTargetStatuses />
+      <CloudSyncStatus separated={false} compact iconOnly={iconOnly} />
+    </>
   );
 }
 

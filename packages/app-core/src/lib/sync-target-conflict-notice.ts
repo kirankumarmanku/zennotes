@@ -107,12 +107,13 @@ export function announceSyncTargetConflicts(
   useToastStore.getState().addToast(
     syncTargetConflictMessage(target, fresh),
     "info",
-    { label: "Review", onClick: () => openSyncTargetConflicts(target) },
+    { label: "Review", onClick: () => openSyncTargetSettings(target) },
     TOAST_MS,
   );
 }
 
-function openSyncTargetConflicts(target: SyncTarget): void {
+/** Open the target's own Settings page: its state, its conflicts, Sync now. */
+export function openSyncTargetSettings(target: SyncTarget): void {
   requestSettingsTarget(target);
   // Loaded when pressed: the store pulls in most of the app.
   void import("../store").then(({ useStore }) => useStore.getState().setSettingsOpen(true));

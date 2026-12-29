@@ -28,6 +28,14 @@ describe('statusBarVisible', () => {
     ).toBe(true)
   })
 
+  it('S3 or Drive sync draws it alone, and brings it back only when one needs the user', () => {
+    const alone = { ...base, hasNote: false, cloudShown: false, syncTargetsShown: true }
+    expect(statusBarVisible(alone)).toBe(true)
+    expect(statusBarVisible({ ...alone, showStatusBar: false })).toBe(false)
+    expect(statusBarVisible({ ...alone, showStatusBar: false, syncTargetNeedsUser: true })).toBe(true)
+    expect(statusBarVisible({ ...alone, zenMode: true, syncTargetNeedsUser: true })).toBe(false)
+  })
+
   it('Zen mode clears it whatever the setting or Cloud says', () => {
     expect(statusBarVisible({ ...base, zenMode: true })).toBe(false)
     expect(statusBarVisible({ ...base, zenMode: true, cloudNeedsUser: true })).toBe(false)

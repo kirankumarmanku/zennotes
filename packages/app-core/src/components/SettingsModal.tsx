@@ -2369,7 +2369,7 @@ export function SettingsModal(): JSX.Element {
             )}
             {!minimalInterface && <ToggleRow
               label="Status bar"
-              description="Show the bar along the bottom with Cloud sync status and the note’s backlinks, words and position. Turned off, it still appears while Cloud needs you: a sync that stopped or failed, files to review, or a sign-in to redo."
+              description="Show the bar along the bottom with sync status and the note’s backlinks, words and position. Turned off, it still appears while a sync needs you: a sync that stopped or failed, files to review, or a sign-in to redo."
               value={showStatusBar}
               settingId="status-bar"
               onChange={setShowStatusBar}

@@ -7,6 +7,7 @@ import { Button } from './ui/Button'
 import { SyncConflictList } from './SyncConflictList'
 import { SyncCopyStatus } from './SyncCopyStatus'
 import { onGoogleDriveAutoSyncRun, onGoogleDriveAutoSyncStart } from '../lib/google-drive-auto-sync'
+import { publishGoogleDriveSyncStatus } from '../lib/sync-target-status'
 import { s3SyncProgressText, S3_SYNC_LONG_RUN_MS, S3_SYNC_PROGRESS_POLL_MS } from './S3SyncSettings'
 
 /** Whether this host can sync a vault with Google Drive. */
@@ -85,7 +86,10 @@ export function GoogleDriveSyncSettings({
   const refresh = useCallback(async () => {
     const get = window.zen?.googleDriveSyncStatus
     if (!get) return
-    setStatus(await get())
+    const next = await get()
+    setStatus(next)
+    // The bottom bar shows the same, so a change made here is there at once.
+    publishGoogleDriveSyncStatus(next)
   }, [])
 
   useEffect(() => {
