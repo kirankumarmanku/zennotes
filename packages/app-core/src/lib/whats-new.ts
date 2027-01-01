@@ -47,6 +47,40 @@ export const CLOUD_ANNOUNCEMENT = {
 
 export const WHATS_NEW: readonly WhatsNewEntry[] = [
   {
+    version: '2.105.0',
+    highlights: [
+      {
+        title: 'Your folder stays as it is',
+        body: 'Opening a folder no longer adds empty Inbox, Quick Notes, Archive and Trash folders, and no longer moves your loose files into assets. Each folder appears when you first use it.'
+      },
+      {
+        title: 'Tags in every script',
+        body: 'Tags in Hindi, Thai and other scripts with vowel signs are no longer cut short.'
+      },
+      {
+        title: 'Rename a tag everywhere',
+        body: 'Renaming or deleting a tag now also changes the tags field at the top of your notes, and leaves code blocks alone.'
+      }
+    ]
+  },
+  {
+    version: '2.104.0',
+    highlights: [
+      {
+        title: 'Assistants know when there is more',
+        body: 'When an AI assistant searches your notes and a limit leaves some out, ZenNotes now tells it so, and it can ask for the rest.'
+      },
+      {
+        title: 'Folds stay folded',
+        body: 'A list, callout or code block you folded in a longer note stays folded after you restart ZenNotes.'
+      },
+      {
+        title: 'A newer engine',
+        body: 'ZenNotes runs on Electron 44, which gets current security updates. On a Mac it needs macOS 13 or newer.'
+      }
+    ]
+  },
+  {
     version: '2.103.0',
     highlights: [
       {

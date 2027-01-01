@@ -27,6 +27,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { openAsBlob, promises as fsp, watch as watchPath } from "node:fs";
 import { homedir, hostname } from "node:os";
 import path from "node:path";
+import { showOpenDialog } from "./open-dialog";
 import {
   createTaskReminderScheduler,
   type TaskReminderScheduler,
@@ -299,6 +300,7 @@ import type {
 } from "@shared/databases";
 import { VaultWatcher } from "./watcher";
 import { WindowVaultRegistry } from "./window-vaults";
+import { windowFrameOptions } from "./window-frame";
 import { resolveKnownVaultRoot } from "./known-vault-root";
 import { registerEphemeralRoot, isEphemeralRoot } from "./ephemeral-vaults";
 import {
@@ -1678,10 +1680,7 @@ async function openMarkdownFileViaDialog(
       { name: "All Files", extensions: ["*"] },
     ],
   };
-  const result =
-    parentWindow && !parentWindow.isDestroyed()
-      ? await dialog.showOpenDialog(parentWindow, options)
-      : await dialog.showOpenDialog(options);
+  const result = await showOpenDialog(parentWindow, options);
   if (result.canceled || result.filePaths.length === 0) return false;
   return await openMarkdownFileFromOS(path.resolve(result.filePaths[0]), false);
 }
@@ -1779,6 +1778,7 @@ function openExternalFileWindow(absPath: string): void {
     minHeight: MIN_WINDOW_HEIGHT,
     show: false,
     autoHideMenuBar: true,
+    ...windowFrameOptions(),
     titleBarStyle: mac ? "hiddenInset" : "hidden",
     trafficLightPosition: { x: 16, y: 16 },
     ...(mac
@@ -2373,6 +2373,7 @@ async function createWindow(
     minHeight: MIN_WINDOW_HEIGHT,
     show: false,
     autoHideMenuBar: true,
+    ...windowFrameOptions(),
     titleBarStyle: mac ? "hiddenInset" : "hidden",
     trafficLightPosition: { x: 16, y: 16 },
     ...(mac
@@ -2583,10 +2584,7 @@ async function openVaultInNewWindow(
       properties: ["openDirectory", "createDirectory"],
       buttonLabel: "Open Vault",
     };
-    const result =
-      parentWindow && !parentWindow.isDestroyed()
-        ? await dialog.showOpenDialog(parentWindow, options)
-        : await dialog.showOpenDialog(options);
+    const result = await showOpenDialog(parentWindow, options);
     if (result.canceled || result.filePaths.length === 0) return null;
     target = result.filePaths[0];
   }
@@ -3442,6 +3440,7 @@ async function withExportWindow<T>(
     height: 1400,
     show: false,
     autoHideMenuBar: true,
+    ...windowFrameOptions(),
     titleBarStyle: mac ? "hiddenInset" : "hidden",
     trafficLightPosition: { x: 12, y: 12 },
     ...(mac
@@ -5250,9 +5249,7 @@ function registerIpc(): void {
       properties: ["openDirectory", "createDirectory"],
       buttonLabel: "Open Vault",
     };
-    const result = win
-      ? await dialog.showOpenDialog(win, options)
-      : await dialog.showOpenDialog(options);
+    const result = await showOpenDialog(win, options);
     if (result.canceled || result.filePaths.length === 0) return null;
     return await setVault(result.filePaths[0]);
   });
@@ -5571,9 +5568,7 @@ function registerIpc(): void {
           { name: "All Files", extensions: ["*"] },
         ],
       };
-      const result = win
-        ? await dialog.showOpenDialog(win, options)
-        : await dialog.showOpenDialog(options);
+      const result = await showOpenDialog(win, options);
       if (result.canceled || result.filePaths.length === 0) return null;
       return await readWorkflowImportFile(result.filePaths[0]);
     },
@@ -6500,6 +6495,12 @@ function registerIpc(): void {
       }
       const v = requireVault();
       const abs = await folderAbsolutePath(v.root, folder, subpath);
+      // A system folder is on disk only once a note went into it (#1204). Asking
+      // to see it is a use of it too; a folder that was only dropped in to be
+      // read is never written to.
+      if (!subpath && !isEphemeralRoot(v.root)) {
+        await fsp.mkdir(abs, { recursive: true });
+      }
       await shell.openPath(abs);
     },
   );
@@ -6914,9 +6915,7 @@ function registerIpc(): void {
       properties: ["openDirectory", "createDirectory"],
       buttonLabel: "Save Skills Here",
     };
-    const result = win
-      ? await dialog.showOpenDialog(win, options)
-      : await dialog.showOpenDialog(options);
+    const result = await showOpenDialog(win, options);
     if (result.canceled || result.filePaths.length === 0) return null;
     return await exportAgentSkills(result.filePaths[0], AGENT_SKILLS_BUNDLE);
   });
@@ -6986,6 +6985,25 @@ function registerIpc(): void {
       event.returnValue = describeInstall();
     } catch {
       event.returnValue = null;
+    }
+  });
+  // The preload waits on these with sendSync. returnValue may be set after an
+  // await, but has to be set on every path or the page stays frozen.
+  ipcMain.on(IPC.CLIPBOARD_WRITE_TEXT_SYNC, async (event, text: unknown) => {
+    try {
+      assertTrustedIpcEvent(event);
+      await clipboard.writeText(String(text));
+      event.returnValue = true;
+    } catch {
+      event.returnValue = false;
+    }
+  });
+  ipcMain.on(IPC.CLIPBOARD_READ_TEXT_SYNC, async (event) => {
+    try {
+      assertTrustedIpcEvent(event);
+      event.returnValue = await clipboard.readText();
+    } catch {
+      event.returnValue = "";
     }
   });
   handle(IPC.CONFIG_SET, async (_event, next: AppConfigPortable) => {
@@ -7118,6 +7136,7 @@ function openFloatingNoteWindow(relPath: string): void {
     minHeight: 320,
     show: false,
     autoHideMenuBar: true,
+    ...windowFrameOptions(),
     titleBarStyle: mac ? "hiddenInset" : "hidden",
     trafficLightPosition: { x: 12, y: 12 },
     ...(mac
@@ -7226,6 +7245,7 @@ async function ensureQuickCaptureWindow(): Promise<BrowserWindow> {
     // keyboard focus and resizes like before), and the close, minimize and
     // zoom buttons are hidden below. Its own header is the drag handle, and
     // Esc or the close shortcut hides it (Kiran, 2026-12-12).
+    ...windowFrameOptions(),
     titleBarStyle: "hidden",
     autoHideMenuBar: true,
     alwaysOnTop: true,
