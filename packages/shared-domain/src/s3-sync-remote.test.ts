@@ -356,7 +356,7 @@ function folder(): CloudSyncRepository & { files: Map<string, string> } {
     async apply(change: CloudSyncChange, previous: CloudSyncTrackedItem | undefined) {
       const local = previous ? files.get(previous.path) : files.get(change.path)
       if (previous && local !== undefined && text(local).sha256 !== previous.sha256 && change.type !== 'move') {
-        const copy = change.path.replace(/\.md$/, ' (conflict).md')
+        const copy = change.path.replace(/(\.[^./]+)?$/, ' (conflict)$1')
         if (change.content) files.set(copy, change.content.data)
         return { code: 'LOCAL_EDIT_CONFLICT', path: change.path, conflict_copy_path: copy }
       }
@@ -767,6 +767,80 @@ describe('S3 sync with the sync engine', () => {
     expect(seen).toContain('laptop line')
     expect(seen).toContain('phone line')
     expect(result.conflicts.length + result.localConflicts.length + result.pendingConflicts.length).toBeGreaterThan(0)
+  })
+})
+
+describe('S3 sync leaving a file out', () => {
+  const LAYOUT = '.obsidian/workspace.json'
+  function host(store: S3ObjectStore, name: string, skips: boolean, files = folder(), states = stateStore(), ids = deviceIds(name)) {
+    const make = (skipping: boolean) => new CloudSyncCoordinator(VAULT, createS3SyncRemote({ store, prefix: 'zotly/' }), files, states, ids, {
+      remoteName: 'S3', serviceName: 'your S3 bucket', pathFits: () => true,
+      ...(skipping ? { skipsPath: (path: string) => path === LAYOUT } : {})
+    })
+    return { files: files.files, states, repository: files, coordinator: make(skips), sync: () => make(skips).sync(), upgraded: () => host(store, name, true, files, states, ids) }
+  }
+
+  it('keeps each device’s own copy and never deletes one, beside a device on an older build', async () => {
+    const store = createMemoryS3ObjectStore()
+    const older = host(store, 'older', false)
+    const newer = host(store, 'newer', true)
+    older.files.set(LAYOUT, 'older layout 1')
+    older.files.set('note.md', 'note\n')
+    await older.sync()
+    await newer.sync()
+    expect(newer.files.get('note.md')).toBe('note\n')
+    expect(newer.files.has(LAYOUT)).toBe(false)
+
+    newer.files.set(LAYOUT, 'newer layout')
+    newer.files.set('note.md', 'note, edited on the newer device\n')
+    await newer.sync()
+    older.files.set(LAYOUT, 'older layout 2')
+    await older.sync()
+    await newer.sync()
+    await older.sync()
+    expect(older.files.get(LAYOUT)).toBe('older layout 2')
+    expect(older.files.get('note.md')).toBe('note, edited on the newer device\n')
+    expect(newer.files.get(LAYOUT)).toBe('newer layout')
+
+    // Gone from the newer device: still nothing leaves the older one.
+    newer.files.delete(LAYOUT)
+    await newer.sync()
+    await older.sync()
+    expect(older.files.get(LAYOUT)).toBe('older layout 2')
+
+    // A device joining with a layout of its own keeps it, with nothing to pick.
+    const joining = host(store, 'joining', true)
+    joining.files.set(LAYOUT, 'joining layout')
+    const first = await joining.sync()
+    expect(joining.files.get(LAYOUT)).toBe('joining layout')
+    expect(first.conflicts.length + first.localConflicts.length + first.pendingConflicts.length).toBe(0)
+    expect(joining.files.get('note.md')).toBe('note, edited on the newer device\n')
+  })
+
+  it('drops a decision already waiting for the file, leaving the file as it is', async () => {
+    const store = createMemoryS3ObjectStore()
+    const mac = host(store, 'mac', false)
+    const phone = host(store, 'phone', false)
+    mac.files.set(LAYOUT, 'base')
+    mac.files.set('plan.md', 'base\n')
+    await mac.sync()
+    await phone.sync()
+    mac.files.set(LAYOUT, 'mac layout')
+    mac.files.set('plan.md', 'mac\n')
+    phone.files.set(LAYOUT, 'phone layout')
+    phone.files.set('plan.md', 'phone\n')
+    await mac.sync()
+    await phone.sync()
+    const waiting = Object.values((await phone.states.load(VAULT))!.pending_conflicts ?? {})
+    expect(waiting.map((conflict) => conflict.local.path).sort()).toEqual([LAYOUT, 'plan.md'])
+
+    const upgraded = phone.upgraded()
+    await upgraded.sync()
+    const left = Object.values((await upgraded.states.load(VAULT))!.pending_conflicts ?? {})
+    expect(left.map((conflict) => conflict.local.path)).toEqual(['plan.md'])
+    expect(upgraded.files.get(LAYOUT)).toBe('phone layout')
+    await mac.sync()
+    expect(mac.files.get(LAYOUT)).toBe('mac layout')
   })
 })
 

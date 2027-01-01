@@ -17,6 +17,7 @@
 
 import { belongsInReadableCopy, ReadableCopyBusyError, readableCopyKey, type ReadableCopyEntry, type ReadableCopyRecord, type ReadableCopyStore } from './readable-copy'
 import { contentTypeFor } from './readable-copy-s3'
+import { syncTargetSkipsPath } from './cloud-sync'
 import { sha256Hex } from './s3-object-store'
 import type { S3SyncIndexFile } from './s3-sync-remote'
 import {
@@ -202,7 +203,8 @@ export function createGoogleDriveReadableCopyStore(options: {
             root,
             source: options.source,
             keyOf: readableCopyKey,
-            belongs: belongsInReadableCopy,
+            // A layout file each device keeps for itself never comes back in.
+            belongs: (path) => belongsInReadableCopy(path) && !syncTargetSkipsPath(path),
             refuses,
             folder,
             placeOf,

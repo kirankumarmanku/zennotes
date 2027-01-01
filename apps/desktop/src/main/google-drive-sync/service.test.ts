@@ -156,13 +156,13 @@ describe('GoogleDriveSyncService', () => {
       drive.files.get('notes-folder')!.parents = ['root']
       const mac = await computer({ drive, code: 'mac' })
       await mac.drive!.signInWithGoogle(mac.root)
-      await mkdir(path.join(mac.root, '.obsidian'))
-      await writeFile(path.join(mac.root, '.obsidian', 'workspace.json'), '{"open":"a"}\n')
+      await mkdir(path.join(mac.root, '.obsidian', 'plugins', 'make-md'), { recursive: true })
+      await writeFile(path.join(mac.root, '.obsidian', 'plugins', 'make-md', 'data.json'), '{"open":"a"}\n')
       await mac.drive!.connect(mac.root, { folderId: 'notes-folder', vaultName: 'personal 2' })
       const phone = await computer({ drive, code: 'phone' })
       await phone.drive!.signInWithGoogle(phone.root)
       await phone.drive!.connect(phone.root, { folderId: 'notes-folder', vaultName: 'Notes' })
-      const file = (device: typeof mac) => path.join(device.root, '.obsidian', 'workspace.json')
+      const file = (device: typeof mac) => path.join(device.root, '.obsidian', 'plugins', 'make-md', 'data.json')
 
       await writeFile(file(phone), '{"open":"phone"}\n')
       await writeFile(file(mac), '{"open":"mac 1"}\n')
@@ -174,7 +174,7 @@ describe('GoogleDriveSyncService', () => {
       await phone.drive!.sync(phone.root)
 
       const [conflict] = (await phone.drive!.status(phone.root)).conflicts
-      expect(conflict.path).toBe('.obsidian/workspace.json')
+      expect(conflict.path).toBe('.obsidian/plugins/make-md/data.json')
       expect(await phone.drive!.conflictPreview(phone.root, conflict.id)).toMatchObject({
         local: { text: '{"open":"phone"}\n' },
         remote: { text: '{"open":"mac 2"}\n' }
@@ -188,12 +188,36 @@ describe('GoogleDriveSyncService', () => {
         expect(await readFile(file(device), 'utf8')).toBe(kept)
       }
       if (choice === 'both') {
-        const copies = (await readdir(path.join(phone.root, '.obsidian'))).filter((name) => name !== 'workspace.json')
+        const copies = (await readdir(path.join(phone.root, '.obsidian', 'plugins', 'make-md'))).filter((name) => name !== 'data.json')
         expect(copies).toHaveLength(1)
-        expect(await readFile(path.join(phone.root, '.obsidian', copies[0]), 'utf8')).toBe('{"open":"phone"}\n')
+        expect(await readFile(path.join(phone.root, '.obsidian', 'plugins', 'make-md', copies[0]), 'utf8')).toBe('{"open":"phone"}\n')
       }
     })
   }
+
+  it('leaves each device’s Obsidian window layout out of sync, deleting none', async () => {
+    const drive = createFakeDrive({ rootId: 'notes-folder' })
+    drive.files.get('notes-folder')!.parents = ['root']
+    const mac = await computer({ drive, code: 'mac' })
+    await mac.drive!.signInWithGoogle(mac.root)
+    await mkdir(path.join(mac.root, '.obsidian'))
+    await writeFile(path.join(mac.root, '.obsidian', 'workspace.json'), 'mac layout\n')
+    await writeFile(path.join(mac.root, '.obsidian', 'app.json'), '{}\n')
+    await mac.drive!.connect(mac.root, { folderId: 'notes-folder', vaultName: 'personal 2' })
+    const phone = await computer({ drive, code: 'phone' })
+    await phone.drive!.signInWithGoogle(phone.root)
+    await mkdir(path.join(phone.root, '.obsidian'))
+    await writeFile(path.join(phone.root, '.obsidian', 'workspace.json'), 'phone layout\n')
+    await phone.drive!.connect(phone.root, { folderId: 'notes-folder', vaultName: 'Notes' })
+    await writeFile(path.join(phone.root, '.obsidian', 'workspace.json'), 'phone layout 2\n')
+    await phone.drive!.sync(phone.root)
+    await mac.drive!.sync(mac.root)
+    expect(await readFile(path.join(mac.root, '.obsidian', 'workspace.json'), 'utf8')).toBe('mac layout\n')
+    expect(await readFile(path.join(phone.root, '.obsidian', 'workspace.json'), 'utf8')).toBe('phone layout 2\n')
+    expect(await readFile(path.join(phone.root, '.obsidian', 'app.json'), 'utf8')).toBe('{}\n')
+    expect(drive.tree()['.obsidian/workspace.json']).toBeUndefined()
+    expect((await phone.drive!.status(phone.root)).conflicts).toEqual([])
+  })
 
   it('moves a device on another vault in the folder to the folder’s vault, keeping edits on both', async () => {
     const drive = createFakeDrive({ rootId: 'notes-folder' })

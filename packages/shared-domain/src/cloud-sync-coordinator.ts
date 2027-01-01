@@ -230,6 +230,13 @@ export interface CloudSyncCoordinatorOptions {
   /** Whether the remote takes this path; Cloud stops at 1,024 characters. */
   pathFits?: (path: string) => boolean
   /**
+   * A path this host leaves out of sync altogether (S3 and Google Drive
+   * leave each device's Obsidian window layout). Its file here is never
+   * read, written or deleted; what the remote holds for it stays there,
+   * untouched by this host, and a decision waiting for it is dropped.
+   */
+  skipsPath?: (path: string) => boolean
+  /**
    * A host that may only read. A run pulls and applies what changed in Cloud
    * and sends nothing: files changed, added, moved or deleted on this host
    * stay as they are, are reported, and are not uploaded by this host while
@@ -311,6 +318,28 @@ export class CloudSyncCoordinator {
 
   private get serviceName(): string {
     return this.options.serviceName ?? 'ZenNotes Cloud'
+  }
+
+  private skips(path: string | null | undefined): boolean {
+    return !!path && !!this.options.skipsPath?.(path)
+  }
+
+  /** This host's files, less those it leaves out of sync. */
+  private async scanLocal(): Promise<CloudSyncLocalItem[]> {
+    const items = await this.repository.scan()
+    return this.options.skipsPath ? items.filter((item) => !this.skips(item.path)) : items
+  }
+
+  /** Drop the decisions waiting for files this host leaves out of sync. */
+  private withoutSkippedConflicts(state: CloudSyncState): CloudSyncState {
+    const pending = state.pending_conflicts
+    if (!pending || !this.options.skipsPath) return state
+    const kept = Object.fromEntries(Object.entries(pending).filter(([, conflict]) => !this.skipsConflict(conflict)))
+    return Object.keys(kept).length === Object.keys(pending).length ? state : { ...state, pending_conflicts: kept }
+  }
+
+  private skipsConflict(conflict: CloudSyncStoredConflict): boolean {
+    return this.skips(conflict.local.path ?? conflict.base.path) || this.skips(conflict.cloud.path)
   }
 
   private pathFits(path: string): boolean {
@@ -677,9 +706,9 @@ export class CloudSyncCoordinator {
       await this.states.save(state)
     }
 
-    let localItems = await this.repository.scan()
+    let localItems = await this.scanLocal()
     const repositoryPendingPaths = (await this.repository.pendingConflictPaths?.()) ?? []
-    const reconciled = clearConvergedConflicts(state, localItems, repositoryPendingPaths)
+    const reconciled = this.withoutSkippedConflicts(clearConvergedConflicts(state, localItems, repositoryPendingPaths))
     if (reconciled !== state) {
       state = reconciled
       await this.states.save(state)
@@ -689,7 +718,7 @@ export class CloudSyncCoordinator {
       state = merged
       await this.states.save(state)
       // Plan from the merged bytes, never from the scan preceding the write.
-      localItems = await this.repository.scan()
+      localItems = await this.scanLocal()
     }
     const refusals = currentRefusedPaths(state, localItems, Date.now())
     if (refusals.standing !== state.refused_paths) {
@@ -700,6 +729,10 @@ export class CloudSyncCoordinator {
       ...repositoryPendingPaths.map(cloudSyncPathKey),
       ...pendingConflictPaths(state).map(cloudSyncPathKey)
     ])
+    if (this.options.skipsPath) {
+      // Tracked and here alike, so a file left out is neither sent nor deleted.
+      for (const item of Object.values(state.items)) if (this.skips(item.path)) pendingPathKeys.add(cloudSyncPathKey(item.path))
+    }
     const mutationState =
       pendingPathKeys.size === 0
         ? state
@@ -962,7 +995,7 @@ export class CloudSyncCoordinator {
       const joined = await this.bootstrapFrom(manifest, trackedPaths(previous))
       return { state: joined.state, pulled: joined.pulled, localConflicts: joined.localConflicts }
     }
-    const localByPath = new Map((await this.repository.scan()).map((item) => [cloudSyncPathKey(item.path), item]))
+    const localByPath = new Map((await this.scanLocal()).map((item) => [cloudSyncPathKey(item.path), item]))
     const holds = (item: CloudSyncManifestItem) =>
       localByPath.get(cloudSyncPathKey(item.path))?.content.sha256 === item.sha256
     const listed = new Map(manifest.items.map((item) => [item.item_id, item]))
@@ -1076,7 +1109,7 @@ export class CloudSyncCoordinator {
       // it is now can say: a delete or rename above may have just taken away
       // the file at its path.
       const current = arrivals.size === 0 ? localByPath
-        : new Map((await this.repository.scan()).map((item) => [cloudSyncPathKey(item.path), item]))
+        : new Map((await this.scanLocal()).map((item) => [cloudSyncPathKey(item.path), item]))
       const arriving = (item: CloudSyncManifestItem) => arrivals.has(item.item_id) &&
         current.get(cloudSyncPathKey(item.path))?.content.sha256 !== item.sha256
       for await (const item of this.bootstrapItems(manifest, arriving)) {
@@ -1236,7 +1269,9 @@ export class CloudSyncCoordinator {
             : state.items[change.item_id]
           onDisk.delete(change.item_id)
           const existingConflict = state.pending_conflicts?.[change.item_id]
-          if (existingConflict) {
+          if (existingConflict && this.skipsConflict(existingConflict)) {
+            state = this.withoutSkippedConflicts(state)
+          } else if (existingConflict) {
             state = withConflict(state, this.usableConflict(advancePendingConflict(existingConflict, change)))
           } else {
             if (metadataFirst && change.type === 'upsert') {
@@ -1806,6 +1841,8 @@ export class CloudSyncCoordinator {
     change: CloudSyncChange; conflict: CloudSyncRepositoryConflict | void
   }> {
     throwIfCloudSyncCancelled(this.remote.downloadSignal)
+    // A file left out of sync here stays as this host has it.
+    if (this.skips(change.path) || this.skips(previous?.path)) return { change, conflict: undefined }
     if (!change.content_ref || change.type !== 'upsert') return { change, conflict: await this.repository.apply(change, previous) }
     const ref = validateCloudSyncContentReference(change.content_ref, change)
     // Matching bytes settle an upsert in place, but one that also moves the
@@ -1901,7 +1938,7 @@ export class CloudSyncCoordinator {
     conflicts: CloudSyncBootstrapConflict[]
     localConflicts: CloudSyncLocalConflict[]
   }> {
-    const localItems = await this.repository.scan()
+    const localItems = await this.scanLocal()
     const localByPath = new Map(localItems.map((item) => [cloudSyncPathKey(item.path), item]))
     const conflicts: CloudSyncBootstrapConflict[] = []
     const localConflicts: CloudSyncLocalConflict[] = []

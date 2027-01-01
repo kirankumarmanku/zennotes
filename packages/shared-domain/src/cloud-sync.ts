@@ -55,6 +55,19 @@ export function cloudSyncPathKey(path: string): string {
  * Unknown files inside `.zennotes` default to local-only so a new cache or
  * credential file cannot silently enter sync.
  */
+/**
+ * Files S3 and Google Drive sync leave out, on every device: Obsidian's
+ * window layout, which each device rewrites as its panes change, so every
+ * device keeps its own. ZenNotes Cloud and the remote mirrors still carry it.
+ */
+export function syncTargetSkipsPath(path: string): boolean {
+  try {
+    return cloudSyncPathKey(normalizeCloudSyncPath(path)) === cloudSyncPathKey('.obsidian/workspace.json')
+  } catch {
+    return false
+  }
+}
+
 export function shouldSyncVaultPath(path: string): boolean {
   let normalized: string
   try {

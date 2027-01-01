@@ -1,3 +1,4 @@
+import { syncTargetSkipsPath } from '@zennotes/shared-domain/cloud-sync'
 import type { S3SyncConflictPreview } from '@zennotes/bridge-contract/s3-sync'
 import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
@@ -106,7 +107,7 @@ export class GoogleDriveSyncService {
           remote,
           // Only changed files are read, several at once; Settings shows the count.
           scanCache: { onProgress: (done, total) => onProgress({ stage: 'reading', done, total }) },
-          coordinator: { remoteName: name, serviceName: name, pathFits: () => true, onProgress, bootstrapBase }
+          coordinator: { remoteName: name, serviceName: name, pathFits: () => true, skipsPath: syncTargetSkipsPath, onProgress, bootstrapBase }
         })
     })
   }
