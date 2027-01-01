@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -149,6 +149,51 @@ describe('GoogleDriveSyncService', () => {
     expect(drive.named('vaults')).toHaveLength(1)
     expect(drive.named('personal-zen')).toHaveLength(0)
   })
+
+  for (const choice of ['local', 'remote', 'both'] as const) {
+    it(`settles a conflict the other device kept editing after it began: ${choice}`, async () => {
+      const drive = createFakeDrive({ rootId: 'notes-folder' })
+      drive.files.get('notes-folder')!.parents = ['root']
+      const mac = await computer({ drive, code: 'mac' })
+      await mac.drive!.signInWithGoogle(mac.root)
+      await mkdir(path.join(mac.root, '.obsidian'))
+      await writeFile(path.join(mac.root, '.obsidian', 'workspace.json'), '{"open":"a"}\n')
+      await mac.drive!.connect(mac.root, { folderId: 'notes-folder', vaultName: 'personal 2' })
+      const phone = await computer({ drive, code: 'phone' })
+      await phone.drive!.signInWithGoogle(phone.root)
+      await phone.drive!.connect(phone.root, { folderId: 'notes-folder', vaultName: 'Notes' })
+      const file = (device: typeof mac) => path.join(device.root, '.obsidian', 'workspace.json')
+
+      await writeFile(file(phone), '{"open":"phone"}\n')
+      await writeFile(file(mac), '{"open":"mac 1"}\n')
+      await mac.drive!.sync(mac.root)
+      expect((await phone.drive!.sync(phone.root)).conflicts).toBe(1)
+      // The Mac changes the file again while the phone's question waits.
+      await writeFile(file(mac), '{"open":"mac 2"}\n')
+      await mac.drive!.sync(mac.root)
+      await phone.drive!.sync(phone.root)
+
+      const [conflict] = (await phone.drive!.status(phone.root)).conflicts
+      expect(conflict.path).toBe('.obsidian/workspace.json')
+      expect(await phone.drive!.conflictPreview(phone.root, conflict.id)).toMatchObject({
+        local: { text: '{"open":"phone"}\n' },
+        remote: { text: '{"open":"mac 2"}\n' }
+      })
+      await phone.drive!.resolveConflict(phone.root, conflict.id, choice)
+      expect((await phone.drive!.status(phone.root)).conflicts).toEqual([])
+      await phone.drive!.sync(phone.root)
+      await mac.drive!.sync(mac.root)
+      const kept = choice === 'local' ? '{"open":"phone"}\n' : '{"open":"mac 2"}\n'
+      for (const device of [phone, mac]) {
+        expect(await readFile(file(device), 'utf8')).toBe(kept)
+      }
+      if (choice === 'both') {
+        const copies = (await readdir(path.join(phone.root, '.obsidian'))).filter((name) => name !== 'workspace.json')
+        expect(copies).toHaveLength(1)
+        expect(await readFile(path.join(phone.root, '.obsidian', copies[0]), 'utf8')).toBe('{"open":"phone"}\n')
+      }
+    })
+  }
 
   it('moves a device on another vault in the folder to the folder’s vault, keeping edits on both', async () => {
     const drive = createFakeDrive({ rootId: 'notes-folder' })

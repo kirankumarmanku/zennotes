@@ -333,7 +333,7 @@ export class CloudSyncCoordinator {
     const stored = state.pending_conflicts?.[conflictId]
     if (!stored) throw new Error(CONFLICT_SETTLED)
     const current = await this.currentLocalSnapshot(stored)
-    const conflict = { ...stored, local: current, cloud: await this.previewSnapshot(stored.cloud) }
+    const conflict = { ...stored, local: current, cloud: await this.previewSnapshot(stored.cloud, stored.item_id) }
     const merge = conflictTextMerge(conflict)
     return {
       conflict: pendingConflictSummary(conflict),
@@ -370,8 +370,9 @@ export class CloudSyncCoordinator {
       throw new Error('That conflict resolution choice is not valid.')
     }
     const state = await this.requireState()
-    const stored = state.pending_conflicts?.[resolution.conflict_id]
-    if (!stored) throw new Error(CONFLICT_SETTLED)
+    const saved = state.pending_conflicts?.[resolution.conflict_id]
+    if (!saved) throw new Error(CONFLICT_SETTLED)
+    const stored = this.usableConflict(saved)
     if (movedArrival(stored)) {
       // Neither version is this device's: the file only met one of this
       // device's own files on its way in. Whichever is chosen, it lands where
@@ -433,7 +434,7 @@ export class CloudSyncCoordinator {
         local.content?.media_type ?? stored.cloud.content?.media_type ?? stored.cloud.content_ref?.media_type ?? 'text/markdown'
       )
     } else if (resolution.choice === 'changes') {
-      const merge = conflictTextMerge({ ...stored, local, cloud: await this.previewSnapshot(stored.cloud) })
+      const merge = conflictTextMerge({ ...stored, local, cloud: await this.previewSnapshot(stored.cloud, stored.item_id) })
       if (!merge) throw new Error('This file cannot be combined as text.')
       chosen = await textContent(
         resolveCloudSyncMerge(merge, resolution.change_choices ?? {}),
@@ -547,7 +548,7 @@ export class CloudSyncCoordinator {
     await this.ensureReferences()
     const current = await this.currentBootstrapConflict(conflict)
     const preview = await this.previewSnapshot({ path: current.item.path, revision: current.item.revision,
-      kind: current.item.kind, content: current.item.content ?? null, content_ref: current.item.content_ref })
+      kind: current.item.kind, content: current.item.content ?? null, content_ref: current.item.content_ref }, current.item.item_id)
     return {
       conflict,
       kind: current.item.kind,
@@ -1236,7 +1237,7 @@ export class CloudSyncCoordinator {
           onDisk.delete(change.item_id)
           const existingConflict = state.pending_conflicts?.[change.item_id]
           if (existingConflict) {
-            state = withConflict(state, advancePendingConflict(existingConflict, change))
+            state = withConflict(state, this.usableConflict(advancePendingConflict(existingConflict, change)))
           } else {
             if (metadataFirst && change.type === 'upsert') {
               const pageIndex = pages.findIndex((page) => page.start <= index && index < page.end)
@@ -1518,7 +1519,7 @@ export class CloudSyncCoordinator {
         text: previous.kind === 'text'
       })
     }
-    if (conflict.cloud.content_ref) conflict.cloud = await this.previewSnapshot(conflict.cloud)
+    if (conflict.cloud.content_ref) conflict.cloud = await this.previewSnapshot(conflict.cloud, change.item_id)
     // A move carries no body, so its Cloud side starts as metadata. Small
     // text is fetched now so the resolver can offer a merge; anything else is
     // fetched when a decision needs the bytes.
@@ -1737,7 +1738,7 @@ export class CloudSyncCoordinator {
 
   private async withStaged<Result>(reference: CloudSyncContentReference, use: (file: CloudSyncStagedFile) => Promise<Result>): Promise<Result> {
     if (!this.referencesEnabled || !this.remote.download || !this.repository.stageCloudContent) {
-      throw cloudProtocolError('This host cannot safely download Cloud content references.')
+      throw cloudProtocolError(`This device cannot download the ${this.remoteName} version of this file directly.`)
     }
     const ref = Object.freeze(validateCloudSyncContentReference(reference))
     throwIfCloudSyncCancelled(this.remote.downloadSignal)
@@ -1774,10 +1775,31 @@ export class CloudSyncCoordinator {
     }
   }
 
-  private async previewSnapshot(snapshot: CloudSyncStoredConflict['cloud']): Promise<CloudSyncStoredConflict['cloud']> {
+  private async previewSnapshot(snapshot: CloudSyncStoredConflict['cloud'], itemId: string): Promise<CloudSyncStoredConflict['cloud']> {
     const ref = snapshot.content_ref
+    if (!this.referencesEnabled) {
+      // A remote that streams nothing by reference (S3, Google Drive) lists
+      // its feed without bytes first, so a conflict it advanced holds only
+      // what its bytes are (older builds kept a reference). Read them as the
+      // retained revision.
+      const plain = referenceFreeCloudSide(snapshot)
+      const content = plain.content
+      if (!content || hasInlineData(content) || plain.revision === null) return plain
+      const text = await this.retainedText(itemId, plain.revision, {
+        sha256: content.sha256, byte_length: content.byte_length, text: content.encoding === 'utf8'
+      })
+      return text ? { ...plain, content: text } : plain
+    }
     if (!ref || ref.encoding !== 'utf8' || ref.byte_length > CONFLICT_PREVIEW_LIMIT_BYTES) return snapshot
     return this.withStaged(ref, async (file) => file.preview ? { ...snapshot, content: file.preview } : snapshot)
+  }
+
+  /** A stored conflict as this host can settle it: with no reference
+   *  downloads, a Cloud side named by reference is read as metadata whose
+   *  bytes come from the manifest or the retained revision. */
+  private usableConflict(conflict: CloudSyncStoredConflict): CloudSyncStoredConflict {
+    if (this.referencesEnabled || !conflict.cloud.content_ref) return conflict
+    return { ...conflict, cloud: referenceFreeCloudSide(conflict.cloud) }
   }
 
   private async applyRemoteChange(change: CloudSyncChange, previous: CloudSyncTrackedItem | undefined): Promise<{
@@ -2391,6 +2413,19 @@ function assertCloudSnapshotIsCurrent(
 
 /** A tracked item's bytes without the bytes: enough to verify freshness and
  * to fetch the body later. */
+/** A Cloud side named by reference, as metadata with no bytes. */
+function referenceFreeCloudSide(cloud: CloudSyncStoredConflict['cloud']): CloudSyncStoredConflict['cloud'] {
+  const ref = cloud.content_ref
+  if (!ref) return cloud
+  const { content_ref: _ref, ...rest } = cloud
+  return {
+    ...rest,
+    content: cloud.content ?? {
+      encoding: ref.encoding, data: '', sha256: ref.sha256, byte_length: ref.byte_length, media_type: ref.media_type
+    }
+  }
+}
+
 function metadataContent(item: CloudSyncTrackedItem): CloudSyncContent {
   return {
     encoding: item.kind === 'text' ? 'utf8' : 'base64',

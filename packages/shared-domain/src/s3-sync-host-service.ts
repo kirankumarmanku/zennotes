@@ -40,6 +40,7 @@ import {
   type ReadableCopyIncoming
 } from './readable-copy-incoming'
 import { createS3ReadableCopyStore } from './readable-copy-s3'
+import { renameCloud } from './remote-mirror-copy'
 import {
   readZotlyLegacyNotes,
   ZOTLY_LEGACY_PREFIX,
@@ -910,7 +911,11 @@ export class S3SyncHostService {
   // --- Plumbing ----------------------------------------------------------
 
   private describe(error: unknown, label: string): string {
-    return this.dependencies.target ? this.dependencies.target.describeError(error, label) : describeS3SyncError(error, label)
+    const text = this.dependencies.target ? this.dependencies.target.describeError(error, label) : describeS3SyncError(error, label)
+    // The engine's own sentences name ZenNotes Cloud; on this page they speak
+    // of the place this vault actually syncs with.
+    if (error instanceof S3SyncInputError || !(error instanceof Error) || text !== error.message) return text
+    return renameCloud(text, this.dependencies.target ? 'Google Drive' : 'S3')
   }
 
   /** Drop the kept remote, e.g. after a new sign-in, so the next run reads afresh. */
